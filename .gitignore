@@ -2,6 +2,7 @@
 events.txt
 settings.txt
 position.txt
+images/
 
 # 빌드 산출물
 *.exe

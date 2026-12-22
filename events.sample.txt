@@ -1,9 +1,9 @@
 ﻿# D-Day 이벤트 설정
-# 형식: 이름=YYYY-MM-DD  또는  이름=YYYY-MM-DD|색상
-# 색상: red, orange, yellow, green, blue, indigo, violet (생략 시 테마 색)
-# 위젯의 ✎ 버튼으로도 편집할 수 있습니다
+# 형식: 이름=YYYY-MM-DD  뒤에 |로 구분해 옵션을 붙일 수 있습니다 (모두 생략 가능)
+# 앱의 + 버튼과 카드 클릭으로도 편집할 수 있습니다
 
-새해=2027-01-01
-프로젝트 마감=2026-12-15|red
-여름 휴가=2027-07-20|green
-새 출발=2026-03-01
+새해=2027-01-01|icon:star
+자격증 시험=2027-03-13|red|group:공부|icon:exam|alarm:0,1,7
+여름 휴가=2027-07-20|green|icon:plane
+운동 시작=2026-12-01|mode:days|group:건강|icon:scale
+설날=2026-01-01|orange|lunar|repeat:yearly|group:가족|icon:home
