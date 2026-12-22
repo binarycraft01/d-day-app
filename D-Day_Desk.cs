@@ -586,6 +586,30 @@ class EventTemplate {
     };
 }
 
+// ── 화면 모드 (Dark mode / Light mode) ───────────────────────
+enum ColorMode { Dark, Light, Auto }   // Auto = Windows 앱 테마를 따라간다
+
+static class SystemTheme {
+    const string RegPath = @"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize";
+
+    // Windows 설정이나 PowerToys Light Switch가 바꾸는 값. 읽지 못하면 null
+    static bool? AppsLight() {
+        try {
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RegPath, false)) {
+                object v = key == null ? null : key.GetValue("AppsUseLightTheme");
+                return v is int ? (int)v != 0 : (bool?)null;
+            }
+        } catch { return null; }
+    }
+
+    // 이 모드에서 지금 라이트 화면을 써야 하는지. 읽기에 실패하면 current를 유지한다
+    public static bool IsLight(ColorMode mode, bool current) {
+        if (mode != ColorMode.Auto) return mode == ColorMode.Light;
+        bool? v = AppsLight();
+        return v.HasValue ? v.Value : current;
+    }
+}
+
 // ── 자동 시작 관리 ───────────────────────────────────────────
 static class AutoStart {
     const string RegPath    = @"Software\Microsoft\Windows\CurrentVersion\Run";
@@ -1658,7 +1682,8 @@ class DDayForm : Form {
     int   opacityPct;
     bool  topMostEnabled;
     bool  sortByDate;
-    bool  lightMode;
+    ColorMode colorMode;
+    bool  lightMode;      // 지금 라이트 화면인지 (Auto면 Windows를 따라 바뀜)
     float scale = 1.0f;
 
     const string ALL_GROUPS = "전체";
@@ -1744,6 +1769,7 @@ class DDayForm : Form {
         clockTimer.Interval = 1000;
         clockTimer.Tick += delegate(object s, EventArgs e) {
             if (resizing != 0) return;
+            if (FollowSystemTheme()) return;
             if (DateTime.Today != builtDate) { Build(); return; }
             if (clockLbl != null && !clockLbl.IsDisposed) {
                 string t = FooterNow();
@@ -1786,7 +1812,7 @@ class DDayForm : Form {
         opacityPct     = 93;
         topMostEnabled = false;
         sortByDate     = true;
-        lightMode      = false;
+        colorMode      = File.Exists(settingsFile) ? ColorMode.Dark : ColorMode.Auto;
         scale          = 1.0f;
         // 예전 버전에서 올라온 설정에는 view가 없다 → 쓰던 화면 그대로
         view           = File.Exists(settingsFile) ? ViewMode.Classic : ViewMode.Small;
@@ -1810,7 +1836,9 @@ class DDayForm : Form {
                         if (bool.TryParse(l.Substring(5).Trim(), out b)) sortByDate = b;
                     }
                     if (l.StartsWith("mode=")) {
-                        lightMode = l.Substring(5).Trim().ToLower() == "light";
+                        ColorMode v;
+                        if (Enum.TryParse<ColorMode>(l.Substring(5).Trim(), true, out v) &&
+                            Enum.IsDefined(typeof(ColorMode), v)) colorMode = v;
                     }
                     if (l.StartsWith("scale=")) {
                         int v;
@@ -1844,6 +1872,7 @@ class DDayForm : Form {
                 }
             } catch {}
         }
+        lightMode = SystemTheme.IsLight(colorMode, false);
         theme     = Themes.Get(themeKey, lightMode);
         Opacity   = opacityPct / 100.0;
         TopMost   = topMostEnabled;
@@ -1857,7 +1886,7 @@ class DDayForm : Form {
                 "opacity=" + opacityPct  + "\r\n" +
                 "topmost=" + topMostEnabled.ToString().ToLower() + "\r\n" +
                 "sort="    + sortByDate.ToString().ToLower() + "\r\n" +
-                "mode="    + (lightMode ? "light" : "dark") + "\r\n" +
+                "mode="    + colorMode.ToString().ToLower() + "\r\n" +
                 "scale="   + (int)Math.Round(scale * 100) + "\r\n" +
                 "view="    + view.ToString().ToLower() + "\r\n" +
                 "size="    + (custom.IsEmpty ? "auto" : custom.Width + "x" + custom.Height) + "\r\n" +
@@ -1868,8 +1897,9 @@ class DDayForm : Form {
         } catch {}
     }
 
-    public void ApplySettings(string themeKey, int opacityVal, bool topMost, bool sort, bool light) {
-        lightMode      = light;
+    public void ApplySettings(string themeKey, int opacityVal, bool topMost, bool sort, ColorMode mode) {
+        colorMode      = mode;
+        lightMode      = SystemTheme.IsLight(mode, lightMode);
         theme          = Themes.Get(themeKey, lightMode);
         opacityPct     = opacityVal;
         topMostEnabled = topMost;
@@ -1879,6 +1909,16 @@ class DDayForm : Form {
         BackColor      = theme.cBg;
         SaveSettings();
         Build();
+    }
+
+    // Windows 테마가 바뀌었으면 화면을 다시 만든다 (1초마다 확인)
+    bool FollowSystemTheme() {
+        bool light = SystemTheme.IsLight(colorMode, lightMode);
+        if (light == lightMode) return false;
+        lightMode = light;
+        theme     = Themes.Get(theme.Key, light);
+        Build();
+        return true;
     }
 
     static float ClampScale(float s) {
@@ -2071,7 +2111,7 @@ class DDayForm : Form {
     // ── 하위 창 ───────────────────────────────────────────
     void OpenSettings() {
         string exePath = Application.ExecutablePath;
-        using (var sf = new SettingsForm(this, theme.Key, opacityPct, topMostEnabled, sortByDate, lightMode, exePath)) {
+        using (var sf = new SettingsForm(this, theme.Key, opacityPct, topMostEnabled, sortByDate, colorMode, lightMode, exePath)) {
             Native.CenterOnScreenOf(sf, this);
             sf.ShowDialog(this);
         }
@@ -3287,21 +3327,23 @@ class SettingsForm : Form {
     int      selOpacity;
     bool     selTopMost;
     bool     selSort;
-    bool     selLight;
+    ColorMode selMode;
+    bool     selLight;      // 미리보기에 쓰는 실제 밝기
     string   exePath;
 
     // 현재 미리보기 색
     Color sBg, sAc, sTx, sSub, sDi, sToggleOff;
 
-    Font sfTitle, sfHead, sfLabel, sfValue, sfClose, sfThemeBtn;
+    Font sfTitle, sfHead, sfLabel, sfValue, sfHint, sfClose, sfThemeBtn;
 
     public SettingsForm(DDayForm parent, string curTheme, int curOpacity,
-                        bool curTopMost, bool curSort, bool curLight, string exePath) {
+                        bool curTopMost, bool curSort, ColorMode curMode, bool curLight, string exePath) {
         this.parent     = parent;
         this.selTheme   = curTheme;
         this.selOpacity = curOpacity;
         this.selTopMost = curTopMost;
         this.selSort    = curSort;
+        this.selMode    = curMode;
         this.selLight   = curLight;
         this.exePath    = exePath;
 
@@ -3336,6 +3378,7 @@ class SettingsForm : Form {
         if (sfHead     != null) { sfHead.Dispose();     sfHead     = null; }
         if (sfLabel    != null) { sfLabel.Dispose();    sfLabel    = null; }
         if (sfValue    != null) { sfValue.Dispose();    sfValue    = null; }
+        if (sfHint     != null) { sfHint.Dispose();     sfHint     = null; }
         if (sfClose    != null) { sfClose.Dispose();    sfClose    = null; }
         if (sfThemeBtn != null) { sfThemeBtn.Dispose(); sfThemeBtn = null; }
     }
@@ -3423,6 +3466,7 @@ class SettingsForm : Form {
         sfHead     = new Font("Malgun Gothic", 9,  FontStyle.Bold);
         sfLabel    = new Font("Malgun Gothic", 10);
         sfValue    = new Font("Malgun Gothic", 9);
+        sfHint     = new Font("Malgun Gothic", 8);
         sfClose    = new Font("Arial", 15, FontStyle.Bold);
         sfThemeBtn = new Font("Malgun Gothic", 8, FontStyle.Bold);
 
@@ -3483,8 +3527,8 @@ class SettingsForm : Form {
         Controls.Add(opacityBar);
         cy += 38;
 
-        // ── 토글 4개 (한 줄에 하나) ─────────────────────────
-        ToggleSwitch tsAuto, tsTop, tsSort, tsLight;
+        // ── 토글 3개 (한 줄에 하나) ─────────────────────────
+        ToggleSwitch tsAuto, tsTop, tsSort;
         string ep = exePath;
         cy = AddToggleRow("자동 시작", AutoStart.IsEnabled(), null, out tsAuto, cy);
         ToggleSwitch autoRef = tsAuto;
@@ -3507,12 +3551,28 @@ class SettingsForm : Form {
         ToggleSwitch sortRef = tsSort;
         tsSort.Toggled += delegate(object s, EventArgs e) { selSort = sortRef.On; };
 
-        cy = AddToggleRow("라이트 모드", selLight, null, out tsLight, cy);
-        ToggleSwitch lightRef = tsLight;
-        tsLight.Toggled += delegate(object s, EventArgs e) {
-            selLight = lightRef.On;
-            BuildUILater();   // 설정 창도 모드 반영 (미리보기)
-        };
+        // ── 화면 모드: 셋 중 하나 (Segmented control) ──────
+        AddLabel("화면 모드", sfLabel, sTx, PX, cy + 3, 90, 26, ContentAlignment.MiddleLeft);
+        string[] modeNames = { "다크", "라이트", "자동" };
+        for (int i = 0; i < modeNames.Length; i++) {
+            var mode = (ColorMode)i;
+            bool on  = mode == selMode;
+            var seg  = new ChipButton {
+                Text=modeNames[i], Font=sfValue, ShowFolder=false, ShowArrow=false, BackColor=sBg,
+                Fill=on ? sAc : t.cDi, HoverFill=on ? sAc : t.cDv, ForeColor=on ? Ui.ReadableOn(sAc) : sTx,
+                Size=new Size(62, 28), Location=new Point(FW - PX - 62 * 3 - 12 + i * 68, cy + 2)
+            };
+            seg.Click += delegate {
+                selMode  = mode;
+                selLight = SystemTheme.IsLight(mode, selLight);
+                BuildUILater();   // 설정 창도 모드 반영 (미리보기)
+            };
+            Controls.Add(seg);
+        }
+        cy += 34;
+        AddLabel("자동: Windows의 앱 테마(밝게, 어둡게)를 따라 바뀝니다", sfHint, sSub, PX, cy, FW - PX * 2, 18,
+                 ContentAlignment.MiddleRight);
+        cy += 18;
 
         cy += 8;
         AddDivider(cy);
@@ -3560,7 +3620,7 @@ class SettingsForm : Form {
         };
         applyBtn.FlatAppearance.BorderColor = sAc;
         applyBtn.Click += delegate(object s, EventArgs e) {
-            parent.ApplySettings(selTheme, selOpacity, selTopMost, selSort, selLight);
+            parent.ApplySettings(selTheme, selOpacity, selTopMost, selSort, selMode);
             Close();
         };
         Controls.Add(applyBtn);
