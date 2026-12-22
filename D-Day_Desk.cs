@@ -4,9 +4,17 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
+
+// exe 파일 속성과 작업 관리자에 표시되는 정보
+[assembly: AssemblyTitle(AppInfo.NAME)]
+[assembly: AssemblyProduct(AppInfo.NAME)]
+[assembly: AssemblyDescription(AppInfo.TAGLINE)]
+[assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
+[assembly: AssemblyVersion("7.0.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 // 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
@@ -580,8 +588,9 @@ class EventTemplate {
 // ── 자동 시작 관리 ───────────────────────────────────────────
 static class AutoStart {
     const string RegPath    = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    const string RegName    = "D-Day_App";
-    const string LegacyName = "DDayWidget";   // v6.3 이전 이름
+    const string RegName    = "D-Day_Desk";
+    // 예전 이름, 최신 것부터 (v6.4~v6.5, v6.3 이전)
+    static readonly string[] LegacyNames = { "D-Day_App", "DDayWidget" };
 
     static string Quote(string path) { return "\"" + path + "\""; }
 
@@ -609,25 +618,62 @@ static class AutoStart {
             using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RegPath, true)) {
                 if (key == null) return;
                 key.DeleteValue(RegName, false);
-                key.DeleteValue(LegacyName, false);
+                foreach (string old in LegacyNames) key.DeleteValue(old, false);
             }
         } catch {}
     }
 
     // 시작 시 1회: 예전 이름 등록을 새 이름으로 옮기고,
-    // 폴더를 옮겨 등록 경로의 exe가 없어졌으면 현재 위치로 고친다
-    public static void Migrate(string exePath) {
+    // 폴더를 옮겨 등록 경로의 exe가 없어졌으면 현재 위치로 고친다.
+    // 예전 앱이 등록되어 있었으면 그 폴더를 돌려준다 (일정과 설정을 이어받을 때 사용)
+    public static string Migrate(string exePath) {
+        string oldDir = null;
         try {
             using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RegPath, true)) {
-                if (key == null) return;
-                bool hadLegacy = key.GetValue(LegacyName) != null;
-                if (hadLegacy) key.DeleteValue(LegacyName, false);
+                if (key == null) return null;
+                bool hadLegacy = false;
+                foreach (string old in LegacyNames) {
+                    string v = key.GetValue(old) as string;
+                    if (v == null) continue;
+                    hadLegacy = true;
+                    if (oldDir == null) oldDir = Path.GetDirectoryName(v.Trim('"'));
+                    key.DeleteValue(old, false);
+                }
 
                 string cur  = key.GetValue(RegName) as string;
                 bool broken = cur != null && !File.Exists(cur.Trim('"'));
                 if (hadLegacy || broken) key.SetValue(RegName, Quote(exePath));
             }
         } catch {}
+        return oldDir;
+    }
+}
+
+// ── 첫 실행 준비 (Data migration) ────────────────────────────
+static class FirstRun {
+    static readonly string[] DataFiles = { "events.txt", "settings.txt", "position.txt" };
+
+    // 이 폴더에 아직 데이터가 없을 때만: 예전 폴더의 것을 복사하고, 없으면 샘플 일정을 넣는다.
+    // 예전 폴더의 원본은 건드리지 않는다
+    public static void Prepare(string dir, string oldDir) {
+        foreach (string f in DataFiles) if (File.Exists(Path.Combine(dir, f))) return;
+        try {
+            if (oldDir != null && File.Exists(Path.Combine(oldDir, DataFiles[0]))) {
+                foreach (string f in DataFiles) {
+                    string src = Path.Combine(oldDir, f);
+                    if (File.Exists(src)) File.Copy(src, Path.Combine(dir, f), false);
+                }
+                string oldImg = Path.Combine(oldDir, "images"), newImg = Path.Combine(dir, "images");
+                if (Directory.Exists(oldImg)) {
+                    Directory.CreateDirectory(newImg);
+                    foreach (string src in Directory.GetFiles(oldImg))
+                        File.Copy(src, Path.Combine(newImg, Path.GetFileName(src)), true);
+                }
+                return;
+            }
+            string sample = Path.Combine(dir, "events.sample.txt");
+            if (File.Exists(sample)) File.Copy(sample, Path.Combine(dir, DataFiles[0]), false);
+        } catch (IOException) {} catch (UnauthorizedAccessException) {}
     }
 }
 
@@ -1473,7 +1519,8 @@ static class Program {
 
 // ── 앱 정보 ──────────────────────────────────────────────────
 static class AppInfo {
-    public const string NAME         = "D-Day App";
+    public const string NAME         = "D-Day Desk";
+    public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
     public const string VERSION      = "v7.0";
     public const string RELEASE_DATE = "2026.12.23";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
@@ -1564,7 +1611,7 @@ class DDayForm : Form {
         string iconPath = Path.Combine(baseDir, "icon.ico");
         if (File.Exists(iconPath)) Icon = new Icon(iconPath);
 
-        AutoStart.Migrate(Application.ExecutablePath);
+        FirstRun.Prepare(baseDir, AutoStart.Migrate(Application.ExecutablePath));
 
         board.CardClick += delegate(DEvent ev) { BeginInvoke((MethodInvoker)delegate { EditEvent(ev); }); };
         board.CardMenu  += delegate(DEvent ev, Point p) { ShowMainMenu(board, p, ev); };

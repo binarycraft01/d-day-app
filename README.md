@@ -1,4 +1,6 @@
-# D-Day App
+# D-Day Desk
+
+**PC 바탕화면용 디데이 앱**
 
 PC 바탕화면에 중요한 디데이를 표시하는 앱.
 
@@ -24,9 +26,9 @@ PC 바탕화면에 중요한 디데이를 표시하는 앱.
 .NET Framework 4.x가 기본 탑재된 Windows 10/11에서 별도 설치 없이 빌드된다.
 
 1. 저장소를 내려받는다 (Code → Download ZIP)
-2. `compile.bat` 실행 → `D-Day_App.exe` 생성 (최초 1회)
-   - `events.txt`가 없으면 `events.sample.txt`를 복사해 만들어준다
-3. `D-Day_App.exe` 실행
+2. `compile.bat` 실행 → `D-Day_Desk.exe` 생성 (최초 1회)
+3. `D-Day_Desk.exe` 실행
+   - `events.txt`가 없으면 첫 실행 때 `events.sample.txt`를 복사해 만들어준다
 
 > "Windows의 PC 보호" 경고가 뜨면 **추가 정보 → 실행**. 개인 제작 프로그램이라 코드 서명이 없어서 나오는 경고다.
 
@@ -82,10 +84,10 @@ PC 바탕화면에 중요한 디데이를 표시하는 앱.
 
 ## 업데이트 방법
 새 버전 폴더에 기존 폴더의 `events.txt`, `settings.txt`, `position.txt`와 `images` 폴더(v7.0부터)를 옮기고 새 exe를 실행한다.
-v6.3 이하에서 올라오는 경우 예전 `DDayWidget.exe`는 지워도 된다. 자동 시작 등록은 새 버전이 알아서 옮긴다.
+예전 버전에서 자동 시작을 켜 두었다면 새 폴더가 비어 있을 때 첫 실행에서 일정과 설정을 자동으로 복사해 온다. 자동 시작 등록도 새 이름으로 옮겨지므로, 확인한 뒤 예전 `D-Day_App.exe`나 `DDayWidget.exe`는 지워도 된다.
 
 ## 지우는 방법
-1. 설정에서 자동 시작을 끈다 (켜 두었다면 레지스트리 `HKCU\...\Run`의 `D-Day_App` 항목으로 등록되어 있음)
+1. 설정에서 자동 시작을 끈다 (켜 두었다면 레지스트리 `HKCU\...\Run`의 `D-Day_Desk` 항목으로 등록되어 있음)
 2. 위젯을 종료하고 폴더를 삭제
 
 ## 기술 스택
