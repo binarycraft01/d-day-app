@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("7.0.0.0")]
+[assembly: AssemblyVersion("7.1.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 // 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
@@ -205,6 +205,7 @@ class DDayInfo {
     public bool     LiveSub;     // Sub가 1초마다 바뀌는지 (남은 시간)
     public bool     CountingUp;  // 지난 날부터 세어 올라가는 방식인지
     public bool     Past { get { return Diff < 0 && !CountingUp; } }
+    public bool     Near { get { return Diff >= 0 && Diff <= 7 && !CountingUp; } }   // 당일 ~ D-7
 }
 
 static class DDayCalc {
@@ -966,12 +967,29 @@ static class Icons {
                     g.FillEllipse(br, 3, 6, 7, 7);  g.FillEllipse(br, 3, 19, 7, 7);
                     g.FillRectangle(br, 13, 8, 16, 3); g.FillRectangle(br, 13, 21, 16, 3);
                     break;
-                case "more":
-                    for (int i = 0; i < 3; i++) g.FillEllipse(br, 2 + i * 11, 13, 6, 6);
+                case "classic":
+                    for (int i = 0; i < 3; i++) { g.FillRectangle(br, 3, 5 + i * 9, 16, 3); g.FillRectangle(br, 23, 5 + i * 9, 6, 3); }
                     break;
                 case "folder":
                     g.FillRectangle(br, 3, 6, 11, 5);
                     g.FillRectangle(br, 3, 9, 26, 17);
+                    break;
+                case "refresh":
+                    using (var pen = new Pen(c, 3.2f)) g.DrawArc(pen, 5, 5, 22, 22, -30, 290);
+                    g.FillPolygon(br, new PointF[] { new PointF(30, 4), new PointF(30, 15), new PointF(19.5f, 12.5f) });
+                    break;
+                case "edit":
+                    Line(g, c, 6f, 9, 23, 22, 10);
+                    Line(g, c, 6f, 25, 7, 25.2f, 6.8f);
+                    g.FillPolygon(br, new PointF[] { new PointF(3, 29), new PointF(5, 20), new PointF(12, 27) });
+                    break;
+                case "settings":
+                    for (int i = 0; i < 8; i++) {
+                        double a = i * Math.PI / 4;
+                        float ax = (float)Math.Cos(a), ay = (float)Math.Sin(a);
+                        using (var pen = new Pen(c, 5f)) g.DrawLine(pen, 16 + ax * 8, 16 + ay * 8, 16 + ax * 13.5f, 16 + ay * 13.5f);
+                    }
+                    using (var pen = new Pen(c, 4.4f)) g.DrawEllipse(pen, 9, 9, 14, 14);
                     break;
                 case "plus":
                     Line(g, c, 3.4f, 16, 4, 16, 28); Line(g, c, 3.4f, 4, 16, 28, 16);
@@ -1054,7 +1072,7 @@ class ThemedMenuRenderer : ToolStripProfessionalRenderer {
 class ChipButton : Control {
     bool hover;
     public Color Fill, HoverFill;
-    public bool ShowFolder = true, ShowArrow = true;
+    public bool ShowFolder = true, ShowArrow = true, Flat;   // Flat = 바탕 없이 글자만
 
     public ChipButton() {
         Cursor = Cursors.Hand;
@@ -1077,10 +1095,11 @@ class ChipButton : Control {
         var g = e.Graphics;
         g.Clear(BackColor);
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (var gp = Ui.Rounded(new Rectangle(0, 0, Width - 1, Height - 1), Height / 2 - 1))
-        using (var br = new SolidBrush(hover ? HoverFill : Fill)) g.FillPath(br, gp);
+        if (!Flat || hover)
+            using (var gp = Ui.Rounded(new Rectangle(0, 0, Width - 1, Height - 1), Height / 2 - 1))
+            using (var br = new SolidBrush(hover ? HoverFill : Fill)) g.FillPath(br, gp);
 
-        int x = Height / 3, right = Width - Height / 3;
+        int x = Flat ? Height / 6 : Height / 3, right = Width - Height / 3;
         float s = Height * 0.44f;
         if (ShowFolder) {
             Icons.DrawGlyph(g, "folder", new RectangleF(x, (Height - s) / 2f, s, s), ForeColor);
@@ -1098,20 +1117,23 @@ class ChipButton : Control {
 }
 
 // ── 카드 그리기 (위젯 목록과 편집 창 미리보기가 같이 쓴다) ───
-enum ViewMode { Small, Medium, Large, List }
+enum ViewMode { Classic, Small, Medium, Large, List }   // Classic = v6.5까지의 위젯 화면
 
 class CardPainter : IDisposable {
     const string FONT = "Malgun Gothic";
     static readonly Color Ink = Color.FromArgb(28, 30, 36);
 
-    readonly Dictionary<string, Bitmap> cache = new Dictionary<string, Bitmap>();
+    readonly Dictionary<string, Bitmap> cache   = new Dictionary<string, Bitmap>();   // 카드 크기에 맞춰 자른 것
+    readonly Dictionary<string, Bitmap> sources = new Dictionary<string, Bitmap>();   // 파일에서 읽은 것
 
     public void Dispose() { ClearCache(); }
 
-    public void ClearCache() {
-        foreach (Bitmap b in cache.Values) if (b != null) b.Dispose();
-        cache.Clear();
+    static void Clear(Dictionary<string, Bitmap> d) {
+        foreach (Bitmap b in d.Values) if (b != null) b.Dispose();
+        d.Clear();
     }
+    public void ClearCache() { Clear(cache); Clear(sources); }
+    public void ClearSized() { Clear(cache); }   // 카드 크기만 바뀌었을 때
 
     // 비율을 유지하며 칸을 꽉 채우게 자른다 (Cover fit) + 글자가 읽히게 어둡게 덮는다
     static Bitmap Cover(Bitmap src, int w, int h) {
@@ -1133,8 +1155,10 @@ class CardPainter : IDisposable {
         string key = name + "|" + w + "|" + h;
         Bitmap b;
         if (cache.TryGetValue(key, out b)) return b;
-        using (Bitmap src = ImageStore.Load(name)) b = src == null ? null : Cover(src, w, h);
-        cache[key] = b;   // 읽지 못한 사진도 기억해 매초 다시 읽지 않는다
+        Bitmap src;
+        if (!sources.TryGetValue(name, out src))
+            sources[name] = src = ImageStore.Load(name);   // 읽지 못한 사진도 기억해 매초 다시 읽지 않는다
+        cache[key] = b = src == null ? null : Cover(src, w, h);
         return b;
     }
 
@@ -1185,6 +1209,11 @@ class CardPainter : IDisposable {
             }
             if (info.Past)
                 using (var br = new SolidBrush(Color.FromArgb(110, th.cBg))) g.FillPath(br, gp);
+            if (info.Near)   // 임박(D-7 이내)과 당일은 테두리로 강조
+                using (var pen = new Pen(Color.FromArgb(235, 77, 75), Math.Max(2f, 2.5f * k))) {
+                    pen.Alignment = PenAlignment.Inset;
+                    g.DrawPath(pen, gp);
+                }
             if (hover)
                 using (var pen = new Pen(th.cAc, Math.Max(2f, 2f * k))) g.DrawPath(pen, gp);
         }
@@ -1229,8 +1258,17 @@ class CardPainter : IDisposable {
              new RectangleF(full.X, r.Bottom - pad - subH + 3 * k, full.Width, subH), StringAlignment.Far, true);
     }
 
+    // 이름과 날짜가 잘리지 않는 줄 너비 (이름은 420까지)
+    public static int RowWidth(List<DEvent> events, float k, bool icon) {
+        int max = 0;
+        using (var fn = new Font(FONT, 13.5f * k, FontStyle.Regular, GraphicsUnit.Pixel))
+            foreach (var ev in events)
+                max = Math.Max(max, Math.Min(TextRenderer.MeasureText(ev.Name, fn).Width, (int)(420 * k)));
+        return max + (int)((104 + 18 + (icon ? 34 : 0)) * k);
+    }
+
     // 목록 보기 한 줄. 긴급도에 따라 색을 달리한다
-    public void Row(Graphics g, Rectangle r, DEvent ev, DDayInfo info, ColorTheme th, bool light, float k, bool hover) {
+    public void Row(Graphics g, Rectangle r, DEvent ev, DDayInfo info, ColorTheme th, bool light, float k, bool hover, bool icon) {
         g.SmoothingMode     = SmoothingMode.AntiAlias;
         g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
         if (hover)
@@ -1242,13 +1280,13 @@ class CardPainter : IDisposable {
         if (info.Past) {
             name = th.cSub; num = th.cSub;
             date = Ui.Blend(th.cSub, th.cBg, 0.35f);
-        } else if (!info.CountingUp && info.Diff >= 1 && info.Diff <= 7) {
+        } else if (info.Near) {
             // 임박(D-7 이내): 배경과 반대 방향으로 강조
             num = light ? Ui.Blend(ac, Color.Black, 0.22f) : Ui.Blend(ac, Color.White, 0.30f);
         }
         float pad = 6 * k, ic = 24 * k, numW = 104 * k;
-        Icons.Draw(g, ev.Icon, new RectangleF(r.X + pad, r.Y + (r.Height - ic) / 2f, ic, ic));
-        float tx = r.X + pad + ic + 10 * k, tw = r.Right - pad - numW - 6 * k - tx;
+        if (icon) Icons.Draw(g, ev.Icon, new RectangleF(r.X + pad, r.Y + (r.Height - ic) / 2f, ic, ic));
+        float tx = r.X + pad + (icon ? ic + 10 * k : 0), tw = r.Right - pad - numW - 6 * k - tx;
         Text(g, ev.Name, 13.5f * k, FontStyle.Regular, name, new RectangleF(tx, r.Y + 5 * k, tw, 19 * k), StringAlignment.Near, false);
         Text(g, DDayCalc.InputDateStr(ev), 11 * k, FontStyle.Regular, date, new RectangleF(tx, r.Y + 25 * k, tw, 15 * k), StringAlignment.Near, false);
 
@@ -1300,6 +1338,7 @@ class CardBoard : Control {
 
     // 오른쪽 끝 여백은 스크롤 표시 자리
     public const int GUTTER = 10;
+    const int ROW_H = 48;
     int CardsWidth { get { return Width - S(GUTTER); } }
 
     public int ContentHeight { get { return contentH; } }
@@ -1309,10 +1348,11 @@ class CardBoard : Control {
     public int PreferredMaxHeight {
         get {
             switch (view) {
-                case ViewMode.Small:  return (CardsWidth - S(10)) / 2 * 3 + S(10) * 2;
+                case ViewMode.Small:  return items.Count == 0 ? 0 : items[0].Rect.Height * 3 + S(10) * 2;
                 case ViewMode.Medium: return S(92) * 5 + S(10) * 4;
                 case ViewMode.Large:  return S(200) * 2 + S(10);
-                default:              return S(46) * 10;
+                case ViewMode.Classic: return int.MaxValue;   // 예전처럼 전부 보여주고 화면 높이에서만 제한
+                default:              return S(ROW_H) * 10;
             }
         }
     }
@@ -1325,19 +1365,21 @@ class CardBoard : Control {
         items.Clear();
         hover = -1;
 
-        int gap = S(10), W = CardsWidth, y = 0;
-        for (int i = 0; i < events.Count; i++) {
-            Rectangle r;
-            if (view == ViewMode.Small) {
-                int c = (W - gap) / 2;
-                r = new Rectangle(i % 2 == 0 ? 0 : W - c, i / 2 * (c + gap), c, c);
-            } else {
-                int h = S(view == ViewMode.Medium ? 92 : view == ViewMode.Large ? 200 : 46);
-                r = new Rectangle(0, y, W, h);
-                y += h + (view == ViewMode.List ? 0 : gap);
-            }
-            items.Add(new Item { Ev=events[i], Info=DDayCalc.Compute(events[i], now), Rect=r });
-        }
+        foreach (var ev in events) items.Add(new Item { Ev=ev, Info=DDayCalc.Compute(ev, now) });
+        Relayout();
+    }
+
+    // 폭에 맞춰 열 수와 카드 크기를 다시 정한다 (Responsive layout)
+    public void Relayout() {
+        painter.ClearSized();
+        bool rows = view == ViewMode.List || view == ViewMode.Classic;
+        int gap   = rows ? 0 : S(10), W = CardsWidth;
+        int minW  = S(view == ViewMode.Small ? 140 : 300);
+        int cols  = rows ? 1 : Math.Max(1, (W + gap) / (minW + gap));
+        int w     = (W - gap * (cols - 1)) / cols;
+        int h     = view == ViewMode.Small ? w : S(view == ViewMode.Medium ? 92 : view == ViewMode.Large ? 200 : ROW_H);
+        for (int i = 0; i < items.Count; i++)
+            items[i].Rect = new Rectangle(i % cols * (w + gap), i / cols * (h + gap), w, h);
         contentH = items.Count == 0 ? 0 : items[items.Count - 1].Rect.Bottom;
         Invalidate();
     }
@@ -1351,7 +1393,7 @@ class CardBoard : Control {
 
     // 1초마다: 남은 시간이 보이는 카드만 다시 그린다
     public void Tick(DateTime now) {
-        if (view == ViewMode.List) return;
+        if (view == ViewMode.List || view == ViewMode.Classic) return;   // 남은 시간을 보여주지 않음
         foreach (Item it in items) {
             if (!it.Info.LiveSub) continue;
             it.Info = DDayCalc.Compute(it.Ev, now);
@@ -1408,7 +1450,8 @@ class CardBoard : Control {
             Rectangle r = items[i].Rect;
             r.Offset(0, -scrollY);
             if (!r.IntersectsWith(e.ClipRectangle)) continue;
-            if (view == ViewMode.List) painter.Row(g, r, items[i].Ev, items[i].Info, theme, light, k, i == hover);
+            if (view == ViewMode.List || view == ViewMode.Classic)
+                painter.Row(g, r, items[i].Ev, items[i].Info, theme, light, k, i == hover, view == ViewMode.List);
             else painter.Card(g, r, items[i].Ev, items[i].Info, theme, k, view, i == hover, null);
         }
         if (contentH > Height) {
@@ -1468,6 +1511,61 @@ class SwatchRow : Control {
     }
 }
 
+// ── 색상 선택 점 (클릭: 다음 색 / 우클릭: 이전 색) ───────────
+class ColorDot : Control {
+    static readonly string[] Cycle = { "", "red", "orange", "yellow", "green", "blue", "indigo", "violet" };
+
+    string key = "";
+    bool   hover;
+    public bool  Light;
+    public Color RingColor  = Color.Gray;
+    public Color HoverBack  = Color.FromArgb(50, 52, 60);
+
+    public string Key {
+        get { return key; }
+        set { key = Themes.IsValidKey(value) ? value : ""; Invalidate(); }
+    }
+
+    public ColorDot() {
+        Cursor = Cursors.Hand;
+        SetStyle(
+            ControlStyles.UserPaint |
+            ControlStyles.AllPaintingInWmPaint |
+            ControlStyles.OptimizedDoubleBuffer, true);
+    }
+
+    protected override void OnMouseEnter(EventArgs e) { hover = true;  Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+    protected override void OnMouseUp(MouseEventArgs e) {
+        int i = Array.IndexOf(Cycle, key);
+        if (i < 0) i = 0;
+        if (e.Button == MouseButtons.Left)  i = (i + 1) % Cycle.Length;
+        if (e.Button == MouseButtons.Right) i = (i + Cycle.Length - 1) % Cycle.Length;
+        key = Cycle[i];
+        Invalidate();
+        base.OnMouseUp(e);
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        var g = e.Graphics;
+        using (var br = new SolidBrush(BackColor)) g.FillRectangle(br, ClientRectangle);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (hover) {
+            using (var gp = Ui.Rounded(new Rectangle(0, 0, Width-1, Height-1), 6))
+            using (var br = new SolidBrush(HoverBack)) g.FillPath(br, gp);
+        }
+        int d = Math.Min(Width, Height) - 10;
+        var r = new Rectangle((Width - d) / 2, (Height - d) / 2, d, d);
+        if (key.Length == 0) {
+            // 기본 = 테마 색을 따름 → 빈 원
+            using (var pen = new Pen(RingColor, 1.6f)) g.DrawEllipse(pen, r);
+        } else {
+            using (var br = new SolidBrush(Themes.Get(key, Light).cAc)) g.FillEllipse(br, r);
+        }
+    }
+}
+
 // ── 설정 줄 (이름 + 현재 값 + ›), 누르면 메뉴가 열린다 ───────
 class SelectRow : Control {
     bool hover;
@@ -1521,7 +1619,7 @@ static class Program {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v7.0";
+    public const string VERSION      = "v7.1";
     public const string RELEASE_DATE = "2026.12.23";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string COPYRIGHT    = "© 2026 김민수";
@@ -1565,8 +1663,8 @@ class DDayForm : Form {
 
     const string ALL_GROUPS = "전체";
     const int    ALARM_HOUR = 9;
-    static readonly string[] ViewNames  = { "작게", "중간", "크게", "목록" };
-    static readonly string[] ViewGlyphs = { "small", "medium", "large", "list" };
+    static readonly string[] ViewNames  = { "기본", "작게", "중간", "크게", "목록" };
+    static readonly string[] ViewGlyphs = { "classic", "small", "medium", "large", "list" };
 
     ViewMode     view        = ViewMode.Small;
     string       groupFilter = "";                    // "" = 전체
@@ -1587,11 +1685,18 @@ class DDayForm : Form {
     Label    clockLbl;
     DateTime builtDate;
 
-    // 배율 조절 드래그 상태
-    bool  resizing;
-    Point resizeStart;
-    Size  resizeStartSize;
-    float resizeStartScale;
+    // 창 크기 조절
+    const int EDGE_L = 1, EDGE_R = 2, EDGE_T = 4, EDGE_B = 8;
+    Size      custom = Size.Empty;    // 직접 정한 창 크기 (Empty = 내용에 맞춤)
+    int       resizing;               // 끌고 있는 가장자리 (EDGE_ 조합, 0 = 아님)
+    Point     resizeStart;
+    Rectangle resizeBounds;
+
+    // 화면 요소 (크기가 바뀔 때 다시 만들지 않고 위치만 옮긴다)
+    ChipButton chip;
+    Label      creditLbl, emptyLbl;
+    readonly List<IconButton> headerBtns = new List<IconButton>();
+    int        autoWidth;
 
     // 모니터 구성 변경 감지
     EventHandler displayHandler;
@@ -1626,7 +1731,7 @@ class DDayForm : Form {
         MouseDown  += OnFormMouseDown;
         MouseMove  += OnFormMouseMove;
         MouseUp    += OnFormMouseUp;
-        MouseLeave += delegate { if (!resizing) Cursor = Cursors.Default; };
+        MouseLeave += delegate { if (resizing == 0) Cursor = Cursors.Default; };
         FormClosing += delegate(object s, FormClosingEventArgs e) { SavePos(); };
 
         displayHandler = delegate {
@@ -1638,7 +1743,7 @@ class DDayForm : Form {
         clockTimer = new Timer();
         clockTimer.Interval = 1000;
         clockTimer.Tick += delegate(object s, EventArgs e) {
-            if (resizing) return;
+            if (resizing != 0) return;
             if (DateTime.Today != builtDate) { Build(); return; }
             if (clockLbl != null && !clockLbl.IsDisposed) {
                 string t = FooterNow();
@@ -1683,6 +1788,8 @@ class DDayForm : Form {
         sortByDate     = true;
         lightMode      = false;
         scale          = 1.0f;
+        // 예전 버전에서 올라온 설정에는 view가 없다 → 쓰던 화면 그대로
+        view           = File.Exists(settingsFile) ? ViewMode.Classic : ViewMode.Small;
 
         if (File.Exists(settingsFile)) {
             try {
@@ -1714,6 +1821,12 @@ class DDayForm : Form {
                         ViewMode v;
                         if (Enum.TryParse<ViewMode>(l.Substring(5).Trim(), true, out v) &&
                             Enum.IsDefined(typeof(ViewMode), v)) view = v;
+                    }
+                    if (l.StartsWith("size=")) {
+                        string[] p = l.Substring(5).Split('x');
+                        int w, h;
+                        if (p.Length == 2 && int.TryParse(p[0], out w) && int.TryParse(p[1], out h) && w > 0 && h > 0)
+                            custom = new Size(w, h);
                     }
                     if (l.StartsWith("group="))  groupFilter = l.Substring(6).Trim();
                     if (l.StartsWith("groups=")) {
@@ -1747,6 +1860,7 @@ class DDayForm : Form {
                 "mode="    + (lightMode ? "light" : "dark") + "\r\n" +
                 "scale="   + (int)Math.Round(scale * 100) + "\r\n" +
                 "view="    + view.ToString().ToLower() + "\r\n" +
+                "size="    + (custom.IsEmpty ? "auto" : custom.Width + "x" + custom.Height) + "\r\n" +
                 "group="   + groupFilter + "\r\n" +
                 "groups="  + string.Join("|", groups.ToArray()) + "\r\n" +
                 "lastalarm=" + lastAlarm.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
@@ -1833,9 +1947,33 @@ class DDayForm : Form {
     }
 
     // ── 마우스: 드래그 이동 / 우하단 배율 조절 ────────────
-    Rectangle GripRect() {
-        int g = S(22);
-        return new Rectangle(ClientSize.Width - g, ClientSize.Height - g, g, g);
+    // 가장자리 8px, 모서리는 넉넉하게 잡힌다
+    int EdgeAt(Point p) {
+        int W = ClientSize.Width, H = ClientSize.Height, e = 0;
+        const int m = 8;
+        int corner = Math.Max(S(24), 20);
+        if (p.X < m) e |= EDGE_L; else if (p.X >= W - m) e |= EDGE_R;
+        if (p.Y < m) e |= EDGE_T; else if (p.Y >= H - m) e |= EDGE_B;
+        bool nl = p.X < corner, nr = p.X >= W - corner, nt = p.Y < corner, nb = p.Y >= H - corner;
+        if (nr && nb) return EDGE_R | EDGE_B;
+        if (e == 0) return 0;
+        if (nl && nt) return EDGE_L | EDGE_T;
+        if (nr && nt) return EDGE_R | EDGE_T;
+        if (nl && nb) return EDGE_L | EDGE_B;
+        return e;
+    }
+
+    static Cursor CursorFor(int e) {
+        switch (e) {
+            case 0:                 return Cursors.Default;
+            case EDGE_L:
+            case EDGE_R:            return Cursors.SizeWE;
+            case EDGE_T:
+            case EDGE_B:            return Cursors.SizeNS;
+            case EDGE_L | EDGE_T:
+            case EDGE_R | EDGE_B:   return Cursors.SizeNWSE;
+            default:                return Cursors.SizeNESW;
+        }
     }
 
     void BeginMove() {
@@ -1852,46 +1990,59 @@ class DDayForm : Form {
     }
 
     protected override void OnMouseWheel(MouseEventArgs e) {
+        if ((ModifierKeys & Keys.Control) != 0) {   // Ctrl + 휠 = 글자와 카드 크기 (Zoom)
+            SetScale((float)Math.Round((scale + Math.Sign(e.Delta) * 0.05f) * 20f) / 20f);
+            return;
+        }
         board.ScrollTo(board.Scroll - e.Delta * S(80) / 120);
         base.OnMouseWheel(e);
     }
 
     void OnFormMouseDown(object s, MouseEventArgs e) {
         if (e.Button != MouseButtons.Left) return;
-        if (GripRect().Contains(e.Location)) {
-            resizing         = true;
-            resizeStart      = Cursor.Position;
-            resizeStartSize  = ClientSize;
-            resizeStartScale = scale;
-            Capture          = true;
+        int edge = EdgeAt(e.Location);
+        if (edge != 0) {
+            resizing     = edge;
+            resizeStart  = Cursor.Position;
+            resizeBounds = Bounds;
+            Capture      = true;
         } else {
             BeginMove();
         }
     }
 
     void OnFormMouseMove(object s, MouseEventArgs e) {
-        if (!resizing) {
-            Cursor = GripRect().Contains(e.Location) ? Cursors.SizeNWSE : Cursors.Default;
-            return;
-        }
-        Point cp = Cursor.Position;
-        float rx = (resizeStartSize.Width  + (cp.X - resizeStart.X)) / (float)resizeStartSize.Width;
-        float ry = (resizeStartSize.Height + (cp.Y - resizeStart.Y)) / (float)resizeStartSize.Height;
-        float ns = resizeStartScale * (rx + ry) / 2f;
-        ns = ClampScale((float)Math.Round(ns * 20f) / 20f);   // 5% 단위 스냅 → 재구성 횟수 최소화
-        if (Math.Abs(ns - scale) > 0.001f) {
-            scale = ns;
-            Build();
-        }
+        if (resizing == 0) { Cursor = CursorFor(EdgeAt(e.Location)); return; }
+        ResizeTo(Cursor.Position.X - resizeStart.X, Cursor.Position.Y - resizeStart.Y);
+    }
+
+    // 끌기 시작한 뒤 마우스가 움직인 거리만큼 창 크기를 바꾼다. 반대쪽 가장자리는 제자리에 둔다
+    void ResizeTo(int dx, int dy) {
+        Rectangle b = resizeBounds;
+        Size min = MinSize();
+        int w = b.Width  + ((resizing & EDGE_R) != 0 ? dx : (resizing & EDGE_L) != 0 ? -dx : 0);
+        int h = b.Height + ((resizing & EDGE_B) != 0 ? dy : (resizing & EDGE_T) != 0 ? -dy : 0);
+        custom = new Size(Math.Max(w, min.Width), Math.Max(h, min.Height));
+        Arrange();
+        Location = new Point((resizing & EDGE_L) != 0 ? b.Right  - Width  : b.X,
+                             (resizing & EDGE_T) != 0 ? b.Bottom - Height : b.Y);
+    }
+
+    void AutoSizeWindow() {
+        custom = Size.Empty;
+        SaveSettings();
+        Build();
+        EnsureOnScreen();
     }
 
     void OnFormMouseUp(object s, MouseEventArgs e) {
         if (e.Button == MouseButtons.Right) { ShowMainMenu(this, e.Location, null); return; }
-        if (!resizing) return;
-        resizing = false;
+        if (resizing == 0) return;
+        resizing = 0;
         Capture  = false;
         Cursor   = Cursors.Default;
         SaveSettings();
+        SavePos();
         EnsureOnScreen();
     }
 
@@ -1951,6 +2102,14 @@ class DDayForm : Form {
 
     void DeleteEvent(DEvent ev) {
         if (EventForm.ConfirmDelete(this, eventsFile, ev)) Build();
+    }
+
+    // ✎ 버튼: 모든 일정을 한 표에서 편집
+    void OpenEditor() {
+        using (var ed = new EventEditorForm(eventsFile, groupFilter, theme, lightMode)) {
+            Native.CenterOnScreenOf(ed, this);
+            if (ed.ShowDialog(this) == DialogResult.OK) Build();
+        }
     }
 
     void ManageGroups() {
@@ -2036,12 +2195,22 @@ class DDayForm : Form {
             ThemedMenuRenderer.Add(m, "삭제", false, delegate { DeleteEvent(ev); });
             m.Items.Add(new ToolStripSeparator());
         }
-        ThemedMenuRenderer.Add(m, "일정 추가", false, AddEvent);
-        ThemedMenuRenderer.Add(m, "그룹 관리", false, ManageGroups);
         ThemedMenuRenderer.Add(m, "새로고침",  false, Build);
+        ThemedMenuRenderer.Add(m, "일정 추가", false, AddEvent);
+        ThemedMenuRenderer.Add(m, "전체 편집", false, OpenEditor);
+        ThemedMenuRenderer.Add(m, "그룹 관리", false, ManageGroups);
         ThemedMenuRenderer.Add(m, "events.txt 직접 열기", false, OpenEventsFile);
-        ThemedMenuRenderer.Add(m, "크기 " + (int)Math.Round(scale * 100) + "% → 100%로 초기화", false,
-            delegate { SetScale(1f); }).Enabled = Math.Abs(scale - 1f) > 0.001f;
+        m.Items.Add(new ToolStripSeparator());
+
+        var zoom = ThemedMenuRenderer.NewMenu(theme);
+        zoom.Font = menuFont;
+        int cur = (int)Math.Round(scale * 100);
+        foreach (int pct in new int[] { 70, 85, 100, 125, 150, 200 }) {
+            int v = pct;
+            ThemedMenuRenderer.Add(zoom, v + "%", v == cur, delegate { SetScale(v / 100f); });
+        }
+        m.Items.Add(new ToolStripMenuItem("글자와 카드 크기 (" + cur + "%)") { DropDown = zoom });
+        ThemedMenuRenderer.Add(m, "창 크기를 내용에 맞춤", custom.IsEmpty, AutoSizeWindow);
         m.Items.Add(new ToolStripSeparator());
         ThemedMenuRenderer.Add(m, "설정", false, OpenSettings);
         ThemedMenuRenderer.Add(m, "종료", false, delegate { SavePos(); Close(); });
@@ -2085,10 +2254,10 @@ class DDayForm : Form {
         if (fDate != null) { fDate.Dispose(); fDate = null; }
     }
 
-    Label MkLbl(string txt, int x, int y, int w, int h, Font f, Color fc, ContentAlignment a) {
+    // 위치와 크기는 Arrange()가 정한다
+    Label MkLbl(string txt, Font f, Color fc, ContentAlignment a) {
         var l = new Label {
-            Text=txt, Font=f, ForeColor=fc, BackColor=theme.cBg,
-            Location=new Point(x,y), Size=new Size(w,h), TextAlign=a, AutoEllipsis=true
+            Text=txt, Font=f, ForeColor=fc, BackColor=theme.cBg, TextAlign=a, AutoEllipsis=true
         };
         l.MouseDown += ChildMouseDown;
         l.MouseUp   += ChildMouseUp;
@@ -2096,17 +2265,16 @@ class DDayForm : Form {
         return l;
     }
 
-    IconButton MkIconBtn(string glyph, int x, int y, int sz, Color hoverGlyph, string hint, Action<Control> onClick) {
+    void MkIconBtn(string glyph, Color hoverGlyph, string hint, Action<Control> onClick) {
         var b = new IconButton {
             Glyph=glyph, BackColor=theme.cBg,
-            GlyphColor=theme.cSub, GlyphHover=hoverGlyph, HoverBack=theme.cDv,
-            Radius=S(8), Size=new Size(sz,sz), Location=new Point(x,y)
+            GlyphColor=theme.cSub, GlyphHover=hoverGlyph, HoverBack=theme.cDv, Radius=S(8)
         };
         b.Click   += delegate { onClick(b); };
         b.MouseUp += ChildMouseUp;
         tips.SetToolTip(b, hint);
         Controls.Add(b);
-        return b;
+        headerBtns.Add(b);
     }
 
     void Build() {
@@ -2131,64 +2299,91 @@ class DDayForm : Form {
         builtDate = DateTime.Today;
         var events = LoadEvents();
 
-        // ── 너비: 카드 2장 기준, 푸터가 더 길면 푸터에 맞춤 ──
+        // ── 내용에 맞춘 너비: 카드 2장, 푸터, 목록이면 가장 긴 이름 기준 ──
         string today = FooterNow();
         int dateW   = TextRenderer.MeasureText(today, fDate).Width + S(12);
         int creditW = TextRenderer.MeasureText(AppInfo.FOOTER_TEXT, fS).Width + S(8);
-        int PX = S(18), CW = Math.Max(S(322), dateW + creditW);
-        int cy = S(16);
+        bool classic = view == ViewMode.Classic;
+        autoWidth = Math.Max(S(322), dateW + creditW);
+        if (classic || view == ViewMode.List)
+            autoWidth = Math.Max(autoWidth, CardPainter.RowWidth(events, scale, !classic));
 
-        // ── 헤더: 그룹 버튼(좌) / 보기, 추가, 더보기, 닫기(우) ──
-        int btn = S(30), gap = S(4);
-        int bx  = PX + CW - btn * 4 - gap * 3;
-
-        var chip = new ChipButton {
-            Text=groupFilter.Length == 0 ? ALL_GROUPS : groupFilter, Font=fT, ForeColor=theme.cTx,
+        // ── 헤더: 그룹 버튼(좌) / 버튼 6개(우) ─────────────
+        chip = new ChipButton {
+            Text=groupFilter.Length > 0 ? groupFilter : classic ? "D-DAY" : ALL_GROUPS,
+            Font=fT, ForeColor=classic ? theme.cAc : theme.cTx, Flat=classic, ShowFolder=!classic,
             BackColor=theme.cBg, Fill=theme.cDi, HoverFill=theme.cDv, Height=S(32)
         };
-        chip.Width    = chip.FitWidth(bx - PX - S(10));
-        chip.Location = new Point(PX, cy);
-        chip.Click   += delegate { ShowGroupMenu(chip); };
+        ChipButton at = chip;
+        chip.Click   += delegate { ShowGroupMenu(at); };
         chip.MouseUp += ChildMouseUp;
         tips.SetToolTip(chip, "그룹 선택");
         Controls.Add(chip);
 
-        MkIconBtn(ViewGlyphs[(int)view], bx, cy, btn, theme.cTx, "보기 방식", ShowViewMenu);
-        bx += btn + gap;
-        MkIconBtn("plus", bx, cy, btn, theme.cAc, "일정 추가", delegate { BeginInvoke((MethodInvoker)AddEvent); });
-        bx += btn + gap;
-        MkIconBtn("more", bx, cy, btn, theme.cTx, "더보기",
-            delegate(Control b) { ShowMainMenu(b, new Point(0, b.Height + 4), null); });
-        bx += btn + gap;
-        MkIconBtn("close", bx, cy, btn, Color.FromArgb(255,107,107), "종료", delegate { SavePos(); Close(); });
-        cy += S(44);
+        headerBtns.Clear();
+        MkIconBtn(ViewGlyphs[(int)view], theme.cTx, "보기 방식", ShowViewMenu);
+        MkIconBtn("plus",     theme.cAc, "일정 추가", delegate { BeginInvoke((MethodInvoker)AddEvent); });
+        MkIconBtn("refresh",  theme.cTx, "새로고침",  delegate { BeginInvoke((MethodInvoker)Build); });
+        MkIconBtn("edit",     theme.cTx, "전체 편집", delegate { BeginInvoke((MethodInvoker)OpenEditor); });
+        MkIconBtn("settings", theme.cTx, "설정",      delegate { BeginInvoke((MethodInvoker)OpenSettings); });
+        MkIconBtn("close",    Color.FromArgb(255,107,107), "종료", delegate { SavePos(); Close(); });
 
-        // ── 카드 목록 ──────────────────────────────────────
+        // ── 본문과 푸터 ────────────────────────────────────
         board.Visible = events.Count > 0;
-        board.SetBounds(PX, cy, CW + S(CardBoard.GUTTER), board.Height);
         board.SetItems(events, theme, lightMode, scale, view, DateTime.Now);
-        if (events.Count == 0) {
-            MkLbl(groupFilter.Length == 0 ? "+ 버튼으로 일정을 추가하세요" : "이 그룹에는 일정이 없습니다",
-                PX, cy, CW, S(60), fN, theme.cSub, ContentAlignment.MiddleCenter);
-            cy += S(60);
-        } else {
-            var wa = IsHandleCreated ? Screen.FromControl(this).WorkingArea : Screen.PrimaryScreen.WorkingArea;
-            int max = Math.Min(board.PreferredMaxHeight, wa.Height - S(120));
-            board.Height = Math.Min(board.ContentHeight, Math.Max(max, S(120)));
-            board.ScrollTo(board.Scroll);   // 일정이 줄었을 때 범위 안으로
-            cy += board.Height;
+        emptyLbl = events.Count > 0 ? null
+            : MkLbl(groupFilter.Length == 0 ? "+ 버튼으로 일정을 추가하세요" : "이 그룹에는 일정이 없습니다",
+                    fN, theme.cSub, ContentAlignment.MiddleCenter);
+        clockLbl  = MkLbl(today, fDate, theme.cSub, ContentAlignment.MiddleLeft);
+        clockLbl.Width = dateW;
+        creditLbl = MkLbl(AppInfo.FOOTER_TEXT, fS, Ui.Blend(theme.cSub, theme.cBg, 0.45f), ContentAlignment.MiddleRight);
+
+        Arrange();
+        ResumeLayout(false);
+    }
+
+    int ButtonsWidth { get { return S(28) * headerBtns.Count + S(3) * (headerBtns.Count - 1); } }
+
+    Size MinSize() {
+        return new Size(ButtonsWidth + S(96) + S(18) * 2, S(60) + S(100) + S(46));
+    }
+
+    // 창 크기에 맞춰 요소를 배치한다 (Layout)
+    void Arrange() {
+        SuspendLayout();
+        var wa = IsHandleCreated ? Screen.FromControl(this).WorkingArea : Screen.PrimaryScreen.WorkingArea;
+        Size min = MinSize();
+        int PX   = S(18), top = S(60), foot = S(46);
+        int CW   = custom.IsEmpty ? autoWidth
+                 : Math.Max(min.Width, Math.Min(custom.Width, wa.Width)) - PX * 2;
+
+        int btn = S(28), x = PX + CW - ButtonsWidth;
+        chip.SetBounds(PX, S(16), chip.FitWidth(x - PX - S(6)), S(32));
+        foreach (IconButton b in headerBtns) {
+            b.SetBounds(x, S(18), btn, btn);
+            x += btn + S(3);
         }
-        cy += S(12);
 
-        // ── 푸터: 시계(좌) | 크레딧(우) ────────────────────
-        Color dimColor = Ui.Blend(theme.cSub, theme.cBg, 0.45f);
-        clockLbl = MkLbl(today, PX, cy, dateW, S(18), fDate, theme.cSub, ContentAlignment.MiddleLeft);
-        MkLbl(AppInfo.FOOTER_TEXT, PX + dateW, cy, CW - dateW, S(18), fS, dimColor, ContentAlignment.MiddleRight);
-        cy += S(18);
+        board.SetBounds(PX, top, CW + S(CardBoard.GUTTER), board.Height);
+        board.Relayout();
+        int bodyH;
+        if (!custom.IsEmpty)
+            bodyH = Math.Max(min.Height, Math.Min(custom.Height, wa.Height)) - top - foot;
+        else if (emptyLbl != null)
+            bodyH = S(60);
+        else
+            bodyH = Math.Min(board.ContentHeight, Math.Max(S(120), Math.Min(board.PreferredMaxHeight, wa.Height - S(120))));
+        board.Height = bodyH;
+        board.ScrollTo(board.Scroll);   // 일정이 줄거나 창이 커졌을 때 범위 안으로
+        if (emptyLbl != null) emptyLbl.SetBounds(PX, top, CW, bodyH);
 
-        ClientSize = new Size(CW + PX * 2, cy + S(16));
+        int fy = top + bodyH + S(12);
+        clockLbl.SetBounds(PX, fy, Math.Min(clockLbl.Width, CW), S(18));
+        creditLbl.SetBounds(PX + clockLbl.Width, fy, Math.Max(0, CW - clockLbl.Width), S(18));
+        creditLbl.Visible = creditLbl.Width >= S(60);
 
-        // ── 라운드 코너 ────────────────────────────────────
+        ClientSize = new Size(CW + PX * 2, top + bodyH + foot);
+
         var oldRgn = Region;
         using (var gp = Ui.Rounded(new Rectangle(0, 0, Width, Height), S(18)))
             Region = new Region(gp);
@@ -2809,6 +3004,274 @@ class GroupForm : PopupForm {
             if (r.Old != null) Renamed[r.Old] = v;
             if (!Result.Contains(v)) Result.Add(v);
         }
+        DialogResult = DialogResult.OK;
+        Close();
+    }
+}
+
+// ── 전체 편집 창: 모든 일정을 한 표에서 고친다 (Bulk edit) ───────────────────────────────────────────
+class EventEditorForm : Form {
+    class Row {
+        public DEvent         Source;   // 표에 없는 값(그룹, 반복 등)은 여기서 그대로 이어받는다
+        public Panel          Panel;
+        public TextBox        Name;
+        public DateTimePicker Date;
+        public ColorDot       Dot;
+    }
+
+    const int FW = 460, PX = 20, ROW_H = 36, MAX_VISIBLE = 8, LIST_TOP = 86;
+
+    string     path, group;         // group = 새 일정이 들어갈 그룹
+    ColorTheme th;
+    bool       light;
+    Color      bg, fieldBg;
+
+    Font efTitle, efNormal, efSmall, efClose;
+    FlowLayoutPanel list;
+    List<Row> rows = new List<Row>();
+    ToolTip   tip  = new ToolTip();
+    Label     hint;
+    Button    addBtn, saveBtn, cancelBtn;
+
+    public EventEditorForm(string path, string group, ColorTheme theme, bool light) {
+        this.path   = path;
+        this.group  = group;
+        this.th     = theme;
+        this.light  = light;
+        bg      = theme.cBg;
+        fieldBg = light ? Color.White : Ui.Blend(theme.cBg, Color.White, 0.07f);
+
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition   = FormStartPosition.CenterScreen;
+        Text            = AppInfo.NAME + " 전체 편집";
+        TopMost         = true;
+        BackColor       = bg;
+        KeyPreview      = true;
+
+        efTitle  = new Font("Malgun Gothic", 13, FontStyle.Bold);
+        efNormal = new Font("Malgun Gothic", 10);
+        efSmall  = new Font("Malgun Gothic", 8.5f);
+        efClose  = new Font("Arial", 13, FontStyle.Bold);
+
+        BuildStatic();
+
+        var events = EventStore.Load(path);
+        if (events.Count == 0)
+            events.Add(NewEvent());
+        foreach (var ev in events) AddRow(ev, false);
+        Relayout();
+
+        MouseDown += DragMouseDown;
+        KeyDown   += delegate(object s, KeyEventArgs e) {
+            if (e.KeyCode == Keys.Escape) Close();
+        };
+    }
+
+    protected override void Dispose(bool disposing) {
+        if (disposing) {
+            if (tip      != null) { tip.Dispose();      tip      = null; }
+            if (efTitle  != null) { efTitle.Dispose();  efTitle  = null; }
+            if (efNormal != null) { efNormal.Dispose(); efNormal = null; }
+            if (efSmall  != null) { efSmall.Dispose();  efSmall  = null; }
+            if (efClose  != null) { efClose.Dispose();  efClose  = null; }
+        }
+        base.Dispose(disposing);
+    }
+
+    DEvent NewEvent() {
+        var ev = new DEvent { Group=group };
+        ev.SetDate(DateTime.Today.AddDays(30));
+        return ev;
+    }
+
+    void DragMouseDown(object s, MouseEventArgs e) {
+        if (e.Button == MouseButtons.Left) Native.BeginMove(this);
+    }
+
+    Label MkLabel(string txt, Font f, Color fc, int x, int y, int w, int h) {
+        var l = new Label {
+            Text=txt, Font=f, ForeColor=fc, BackColor=bg,
+            Location=new Point(x, y), Size=new Size(w, h),
+            TextAlign=ContentAlignment.MiddleLeft
+        };
+        l.MouseDown += DragMouseDown;
+        return l;
+    }
+
+    Button MkButton(string txt, Color back, Color fore, Color border, int w) {
+        var b = new Button {
+            Text=txt, Font=efNormal, BackColor=back, ForeColor=fore,
+            FlatStyle=FlatStyle.Flat, Size=new Size(w, 34), Cursor=Cursors.Hand
+        };
+        b.FlatAppearance.BorderColor        = border;
+        b.FlatAppearance.MouseOverBackColor = Ui.Blend(back, light ? Color.Black : Color.White, 0.08f);
+        b.FlatAppearance.MouseDownBackColor = Ui.Blend(back, light ? Color.Black : Color.White, 0.15f);
+        return b;
+    }
+
+    void BuildStatic() {
+        Controls.Add(MkLabel("전체 편집", efTitle, th.cAc, PX, 16, 220, 30));
+
+        var xBtn = new IconButton {
+            Text="×", Font=efClose, BackColor=bg,
+            GlyphColor=th.cSub, GlyphHover=Color.FromArgb(255,107,107), HoverBack=th.cDv,
+            Size=new Size(30, 30), Location=new Point(FW - 46, 16)
+        };
+        xBtn.Click += delegate(object s, EventArgs e) { Close(); };
+        Controls.Add(xBtn);
+
+        // 컬럼 헤더
+        Controls.Add(MkLabel("이름", efSmall, th.cSub, PX + 2,   60, 100, 20));
+        Controls.Add(MkLabel("날짜", efSmall, th.cSub, PX + 212, 60, 80,  20));
+        Controls.Add(MkLabel("색",   efSmall, th.cSub, PX + 344, 60, 30,  20));
+
+        list = new FlowLayoutPanel {
+            FlowDirection = FlowDirection.TopDown,
+            WrapContents  = false,
+            AutoScroll    = true,
+            BackColor     = bg,
+            Location      = new Point(PX, LIST_TOP),
+            Size          = new Size(FW - PX * 2, ROW_H),
+            Margin        = new Padding(0),
+            Padding       = new Padding(0)
+        };
+        Controls.Add(list);
+
+        hint = MkLabel("색: 클릭 = 다음 색, 우클릭 = 이전 색, 빈 원 = 테마 색",
+                       efSmall, Ui.Blend(th.cSub, bg, 0.25f), PX, 0, FW - PX * 2, 18);
+        Controls.Add(hint);
+
+        addBtn = MkButton("+ 일정 추가", bg, th.cAc, th.cDv, 110);
+        addBtn.Click += delegate(object s, EventArgs e) {
+            AddRow(NewEvent(), true);
+            Relayout();
+        };
+        Controls.Add(addBtn);
+
+        cancelBtn = MkButton("취소", bg, th.cSub, th.cDv, 80);
+        cancelBtn.Click += delegate(object s, EventArgs e) { Close(); };
+        Controls.Add(cancelBtn);
+
+        saveBtn = MkButton("저장", th.cAc, Ui.ReadableOn(th.cAc), th.cAc, 80);
+        saveBtn.Click += delegate(object s, EventArgs e) { Save(); };
+        Controls.Add(saveBtn);
+    }
+
+    void AddRow(DEvent ev, bool focus) {
+        var r = new Row { Source=ev };
+        r.Panel = new Panel {
+            Size=new Size(400, ROW_H), Margin=new Padding(0), BackColor=bg
+        };
+
+        r.Name = new TextBox {
+            Text=ev.Name, Font=efNormal, BorderStyle=BorderStyle.FixedSingle,
+            BackColor=fieldBg, ForeColor=th.cTx,
+            Location=new Point(0, 5), Width=204
+        };
+        r.Date = new DateTimePicker {
+            Format=DateTimePickerFormat.Custom, CustomFormat="yyyy-MM-dd",
+            Font=efNormal, Location=new Point(212, 5), Width=120
+        };
+        DateTime dv = ev.BaseDate;
+        if (dv < r.Date.MinDate) dv = r.Date.MinDate;
+        if (dv > r.Date.MaxDate) dv = r.Date.MaxDate;
+        r.Date.Value = dv;
+
+        // 이름 칸 Enter → 경고음 대신 날짜 칸으로 이동
+        DateTimePicker dtp = r.Date;
+        r.Name.KeyDown += delegate(object s, KeyEventArgs e) {
+            if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; dtp.Focus(); }
+        };
+
+        r.Dot = new ColorDot {
+            Light=light, RingColor=th.cSub, HoverBack=th.cDv, BackColor=bg,
+            Size=new Size(28, 28), Location=new Point(340, 4)
+        };
+        r.Dot.Key = ev.ColorKey;
+        tip.SetToolTip(r.Dot, "클릭: 다음 색 / 우클릭: 이전 색");
+
+        var del = new IconButton {
+            Text="×", Font=efClose, BackColor=bg,
+            GlyphColor=th.cSub, GlyphHover=Color.FromArgb(255,107,107), HoverBack=th.cDv,
+            Size=new Size(28, 28), Location=new Point(372, 4)
+        };
+        tip.SetToolTip(del, "삭제");
+        // 삭제 버튼이 자기 클릭 처리 도중 해제되지 않도록 처리 후로 미룸
+        del.Click += delegate(object s, EventArgs e) {
+            BeginInvoke((MethodInvoker)delegate { RemoveRow(r); });
+        };
+
+        r.Panel.Controls.Add(r.Name);
+        if (ev.Lunar) {
+            // 음력에는 달력에 없는 날짜가 있어 카드를 눌러 여는 창에서만 고친다
+            r.Date.Visible = false;
+            r.Panel.Controls.Add(new Label {
+                Text=DDayCalc.InputDateStr(ev), Font=efSmall, ForeColor=th.cSub, BackColor=bg,
+                Location=new Point(212, 4), Size=new Size(124, 26), TextAlign=ContentAlignment.MiddleLeft
+            });
+        }
+        r.Panel.Controls.Add(r.Date);
+        r.Panel.Controls.Add(r.Dot);
+        r.Panel.Controls.Add(del);
+
+        rows.Add(r);
+        list.Controls.Add(r.Panel);
+
+        if (focus) {
+            list.ScrollControlIntoView(r.Panel);
+            r.Name.Focus();
+        }
+    }
+
+    void RemoveRow(Row r) {
+        if (!rows.Contains(r)) return;
+        rows.Remove(r);
+        list.Controls.Remove(r.Panel);
+        r.Panel.Dispose();   // 자식(TextBox·DTP·Dot·버튼)까지 함께 해제
+        Relayout();
+    }
+
+    void Relayout() {
+        int vis = Math.Min(Math.Max(rows.Count, 1), MAX_VISIBLE);
+        list.Height = vis * ROW_H;
+
+        int cy = LIST_TOP + list.Height + 8;
+        hint.Location = new Point(PX, cy);
+        cy += 28;
+
+        addBtn.Location    = new Point(PX, cy);
+        saveBtn.Location   = new Point(FW - PX - saveBtn.Width, cy);
+        cancelBtn.Location = new Point(saveBtn.Left - 8 - cancelBtn.Width, cy);
+        cy += 34 + 18;
+
+        ClientSize = new Size(FW, cy);
+
+        var oldRgn = Region;
+        using (var gp = Ui.Rounded(new Rectangle(0, 0, Width, Height), 18))
+            Region = new Region(gp);
+        if (oldRgn != null) oldRgn.Dispose();
+    }
+
+    void Save() {
+        var outList = new List<DEvent>();
+        foreach (var r in rows) {
+            string nm = r.Name.Text.Trim();
+            if (nm.Length == 0) continue;   // 이름 없는 행은 무시
+            DEvent ev = r.Source.Clone();
+            ev.Name     = nm;
+            ev.ColorKey = r.Dot.Key;
+            if (!ev.Lunar) ev.SetDate(r.Date.Value);
+            outList.Add(ev);
+        }
+        var before = EventStore.Load(path);
+        try {
+            EventStore.Save(path, outList);
+        } catch (Exception ex) {
+            MessageBox.Show(this, "저장하지 못했습니다.\n" + ex.Message,
+                "저장 오류", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return;
+        }
+        foreach (var ev in before) ImageStore.DeleteIfUnused(ev.Image, outList);
         DialogResult = DialogResult.OK;
         Close();
     }
