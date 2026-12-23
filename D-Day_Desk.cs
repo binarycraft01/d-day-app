@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("8.4.0.0")]
+[assembly: AssemblyVersion("8.5.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 // 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
@@ -3474,7 +3474,7 @@ class SingleInstance : IDisposable {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v8.4";
+    public const string VERSION      = "v8.5";
     public const string RELEASE_DATE = "2026.12.24";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string COPYRIGHT    = "© 2026 김민수";
