@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("8.3.0.0")]
+[assembly: AssemblyVersion("8.4.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 // 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
@@ -1809,7 +1809,7 @@ class DateField : TextField {
         if (drop != null) drop.Dispose();
         var cal = Valid ? new CalendarView(Look, y, m, d, lunar)
                         : new CalendarView(Look, DateTime.Today.Year, DateTime.Today.Month, 1, lunar);
-        drop = new ToolStripDropDown { Padding=Padding.Empty, BackColor=Look.Popup, Renderer=new FlatMenu(Look) };
+        drop = new DropPopup { Padding=Padding.Empty, BackColor=Look.Popup, Renderer=new FlatMenu(Look) };
         drop.Items.Add(new ToolStripControlHost(cal) { Margin=Padding.Empty, Padding=Padding.Empty, AutoSize=false, Size=cal.Size });
         ToolStripDropDown me = drop;
         cal.Picked += delegate {
@@ -2078,13 +2078,21 @@ class CalendarView : Control {
 }
 
 // ── 메뉴 (Context menu, Dropdown menu) ───────────────────────
+// 메뉴와 달력도 열려 있는 동안 작업 표시줄에 버튼이 생기지 않게 한다
+class MenuPopup : ContextMenuStrip {
+    protected override CreateParams CreateParams { get { return Native.HideFromTaskbar(base.CreateParams); } }
+}
+class DropPopup : ToolStripDropDown {
+    protected override CreateParams CreateParams { get { return Native.HideFromTaskbar(base.CreateParams); } }
+}
+
 class FlatMenu : ToolStripRenderer {
     public static int Radius { get { return Ui.Px(Native.RoundsWindows ? 8 : 16); } }   // Windows 11이 깎는 모서리는 8px
     readonly Look look;
     public FlatMenu(Look look) { this.look = look; }
 
     public static ContextMenuStrip New(Look look) {
-        var m = new ContextMenuStrip { Renderer=new FlatMenu(look), BackColor=look.Popup, Font=Ui.Font(14, FontStyle.Regular),
+        var m = new MenuPopup { Renderer=new FlatMenu(look), BackColor=look.Popup, Font=Ui.Font(14, FontStyle.Regular),
                                        Padding=new Padding(Ui.Px(6)), ShowImageMargin=false, ShowCheckMargin=true };
         m.Opened += delegate { Native.RoundCorners(m, Radius); };
         return m;
@@ -2585,7 +2593,7 @@ class PopupForm : Form {
     }
 
     protected override CreateParams CreateParams {
-        get { var cp = base.CreateParams; cp.ClassStyle |= 0x20000; return cp; }   // 그림자 (CS_DROPSHADOW)
+        get { var cp = Native.HideFromTaskbar(base.CreateParams); cp.ClassStyle |= 0x20000; return cp; }   // 그림자 (CS_DROPSHADOW)
     }
 
     protected override void OnKeyDown(KeyEventArgs e) {
@@ -3342,9 +3350,17 @@ class SettingsForm : PopupForm {
         y += ROW_H;
 
         ToggleSwitch auto = AddToggle("Windows 시작할 때 자동 실행", AutoStart.IsEnabled(), ref y);
-        ToggleSwitch keep = AddToggle("닫아도 백그라운드에서 유지", curToTray, ref y);
-        AddText("× 를 누르면 창만 숨고 작업 표시줄 오른쪽 아이콘으로 남아요", 12, FontStyle.Regular, Tone.Sub, PX, y - 3, w, 20);
-        y += 22;
+        AddText("× 버튼을 누르면", 14.5f, FontStyle.Regular, Tone.Main, PX, y, 130, ROW_H);
+        var close = Put(new SegmentedControl(new string[] { "완전 종료", "백그라운드 유지" }, curToTray ? 1 : 0), PX + w - 220, y + 3, 220, 38);
+        y += ROW_H;
+        var closeHint = AddText("", 12, FontStyle.Regular, Tone.Sub, PX, y - 2, w, 20);
+        closeHint.Align = StringAlignment.Far;
+        EventHandler explain = delegate {
+            closeHint.Text = close.Selected == 1 ? "창만 숨기고, 트레이 아이콘을 누르면 다시 나와요" : "프로그램을 끝내요. 알림도 오지 않아요";
+        };
+        close.Changed += explain;
+        explain(null, EventArgs.Empty);
+        y += 24;
         ToggleSwitch top  = AddToggle("항상 위 표시", curTopMost, ref y);
         ToggleSwitch sort = AddToggle("날짜순 정렬", curSort,    ref y);
         auto.Toggled += delegate {
@@ -3375,7 +3391,7 @@ class SettingsForm : PopupForm {
         y += 24 + 18;
 
         apply = delegate {
-            parent.ApplySettings(color.Key, opacity.Value, top.On, sort.On, keep.On, (ColorMode)mode.Selected);
+            parent.ApplySettings(color.Key, opacity.Value, top.On, sort.On, close.Selected == 1, (ColorMode)mode.Selected);
             Close();
         };
         AddButton("적용", true, PX, y, w, delegate { apply(); });
@@ -3458,8 +3474,8 @@ class SingleInstance : IDisposable {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v8.3";
-    public const string RELEASE_DATE = "2026.12.23";
+    public const string VERSION      = "v8.4";
+    public const string RELEASE_DATE = "2026.12.24";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string COPYRIGHT    = "© 2026 김민수";
     public const string BUILT_WITH   = "Built with Claude";
@@ -3508,6 +3524,13 @@ static class Native {
     }
 
     // 창 이동 모달 루프 시작. SendMessage는 드래그가 끝나야 반환된다.
+    // 작업 표시줄 버튼이 생기지 않는 창 종류(Tool window)로 만든다. Alt+Tab 목록에서도 빠진다
+    public static CreateParams HideFromTaskbar(CreateParams cp) {
+        const int WS_EX_TOOLWINDOW = 0x80, WS_EX_APPWINDOW = 0x40000;
+        cp.ExStyle = (cp.ExStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+        return cp;
+    }
+
     public static void BeginMove(Form f) {
         ReleaseCapture();
         SendMessage(f.Handle, 0xA1, 2, 0);
@@ -3674,6 +3697,8 @@ class DDayForm : Form {
         }
         base.Dispose(disposing);
     }
+
+    protected override CreateParams CreateParams { get { return Native.HideFromTaskbar(base.CreateParams); } }
 
     // 화면에 실제로 쓰는 배율. 세로 모니터에서 크게 키워도 버튼이 화면 밖으로 나가지 않게 막는다
     float Fit { get { return Math.Min(scale, Screen.PrimaryScreen.WorkingArea.Width / (390 * Ui.Dpi)); } }
