@@ -18,7 +18,12 @@ if not defined CSC (
 )
 
 rem Remove old build first so a failed compile is not reported as success
-if exist "%~dp0D-Day_Desk.exe" del "%~dp0D-Day_Desk.exe"
+if exist "%~dp0D-Day_Desk.exe" del "%~dp0D-Day_Desk.exe" 2> nul
+if exist "%~dp0D-Day_Desk.exe" (
+    echo ERROR: D-Day_Desk.exe is still running.
+    echo Right-click its icon in the system tray, click the last menu item, then run this again.
+    pause & exit /b 1
+)
 
 "%CSC%" /target:winexe /out:"%~dp0D-Day_Desk.exe" ^
     /reference:System.Windows.Forms.dll ^

@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("8.0.0.0")]
+[assembly: AssemblyVersion("8.1.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 // 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
@@ -108,7 +108,11 @@ static class Ui {
     // 화면 배율 (DPI scale). 125%로 쓰는 PC에서도 흐려지지 않게 직접 키워 그린다
     public static readonly float Dpi = ReadDpi();
     static Ui() {}      // 처음 쓰는 순간에 배율을 읽게 한다 (SetDpiAware보다 먼저 읽으면 항상 100%로 나온다)
-    static float ReadDpi() { using (var g = Graphics.FromHwnd(IntPtr.Zero)) return Math.Max(1f, g.DpiX / 96f); }
+    static float ReadDpi() {
+        // 가장 긴 설정 창(약 800)이 화면에 다 들어오는 만큼까지만 키운다 (예: 1080p 노트북의 150%)
+        float fit = Screen.PrimaryScreen.WorkingArea.Height / 820f;
+        using (var g = Graphics.FromHwnd(IntPtr.Zero)) return Math.Max(1f, Math.Min(fit, g.DpiX / 96f));
+    }
     public static int Px(float v) { return (int)Math.Round(v * Dpi); }
 
     public static GraphicsPath Rounded(RectangleF r, float rad) {
@@ -831,25 +835,36 @@ static class AutoStart {
     // 예전 이름, 최신 것부터 (v6.4~v6.5, v6.3 이전)
     static readonly string[] LegacyNames = { "D-Day_App", "DDayWidget" };
 
+    // 작업 관리자의 '시작 앱'에서 끄면 Windows가 여기에 기록한다 (첫 바이트가 홀수면 꺼짐)
+    const string ApprovedPath = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
     static string Quote(string path) { return "\"" + path + "\""; }
 
+    // 실제로 Windows와 함께 켜지는지. 작업 관리자에서 끈 것까지 반영한다
     public static bool IsEnabled() {
         try {
-            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RegPath, false)) {
-                if (key == null) return false;
-                return key.GetValue(RegName) != null;
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RegPath, false))
+                if (key == null || key.GetValue(RegName) == null) return false;
+            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ApprovedPath, false)) {
+                var v = key == null ? null : key.GetValue(RegName) as byte[];
+                return v == null || v.Length == 0 || (v[0] & 1) == 0;
             }
         } catch { return false; }
     }
 
+    static void ClearApproved() {
+        using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(ApprovedPath, true))
+            if (key != null) key.DeleteValue(RegName, false);
+    }
+
     public static bool Enable(string exePath) {
         try {
-            using (var key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(RegPath, true)) {
-                if (key == null) return false;
+            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(RegPath)) {
                 key.SetValue(RegName, Quote(exePath));
-                return key.GetValue(RegName) != null;
+                ClearApproved();
             }
         } catch { return false; }
+        return IsEnabled();
     }
 
     public static void Disable() {
@@ -858,12 +873,13 @@ static class AutoStart {
                 if (key == null) return;
                 key.DeleteValue(RegName, false);
                 foreach (string old in LegacyNames) key.DeleteValue(old, false);
+                ClearApproved();
             }
         } catch {}
     }
 
     // 시작 시 1회: 예전 이름 등록을 새 이름으로 옮기고,
-    // 폴더를 옮겨 등록 경로의 exe가 없어졌으면 현재 위치로 고친다.
+    // 다른 폴더의 exe가 등록되어 있으면 지금 실행한 것으로 바꾼다 (새 버전 폴더에서 처음 켰을 때).
     // 예전 앱이 등록되어 있었으면 그 폴더를 돌려준다 (일정과 설정을 이어받을 때 사용)
     public static string Migrate(string exePath) {
         string oldDir = null;
@@ -880,8 +896,9 @@ static class AutoStart {
                 }
 
                 string cur  = key.GetValue(RegName) as string;
-                bool broken = cur != null && !File.Exists(cur.Trim('"'));
-                if (hadLegacy || broken) key.SetValue(RegName, Quote(exePath));
+                bool moved  = cur != null && !string.Equals(cur, Quote(exePath), StringComparison.OrdinalIgnoreCase);
+                if (moved && oldDir == null) oldDir = Path.GetDirectoryName(cur.Trim('"'));
+                if (hadLegacy || moved) key.SetValue(RegName, Quote(exePath));
             }
         } catch {}
         return oldDir;
@@ -3023,7 +3040,7 @@ class SettingsForm : PopupForm {
     const int ROW_H = 44;
     int bandY;                       // 설정과 앱 정보를 나누는 회색 띠 위치
 
-    public SettingsForm(DDayForm parent, int curOpacity, bool curTopMost, bool curSort, ColorMode curMode, Look look, string exePath)
+    public SettingsForm(DDayForm parent, int curOpacity, bool curTopMost, bool curSort, bool curToTray, ColorMode curMode, Look look, string exePath)
         : base("설정", 400, look) {
         float w = FW - PX * 2, y = 70;
         bool light = look.Light;
@@ -3054,7 +3071,10 @@ class SettingsForm : PopupForm {
         opacity.Changed += delegate { pct.Text = opacity.Value + "%"; };
         y += ROW_H;
 
-        ToggleSwitch auto = AddToggle("자동 시작",   AutoStart.IsEnabled(), ref y);
+        ToggleSwitch auto = AddToggle("Windows 시작할 때 자동 실행", AutoStart.IsEnabled(), ref y);
+        ToggleSwitch keep = AddToggle("닫아도 백그라운드에서 유지", curToTray, ref y);
+        AddText("× 를 누르면 창만 숨고 작업 표시줄 오른쪽 아이콘으로 남아요", 12, FontStyle.Regular, Tone.Sub, PX, y - 3, w, 20);
+        y += 22;
         ToggleSwitch top  = AddToggle("항상 위 표시", curTopMost, ref y);
         ToggleSwitch sort = AddToggle("날짜순 정렬", curSort,    ref y);
         auto.Toggled += delegate {
@@ -3085,7 +3105,7 @@ class SettingsForm : PopupForm {
         y += 24 + 18;
 
         apply = delegate {
-            parent.ApplySettings(color.Key, opacity.Value, top.On, sort.On, (ColorMode)mode.Selected);
+            parent.ApplySettings(color.Key, opacity.Value, top.On, sort.On, keep.On, (ColorMode)mode.Selected);
             Close();
         };
         AddButton("적용", true, PX, y, w, delegate { apply(); });
@@ -3128,7 +3148,39 @@ static class Program {
         Native.SetDpiAware();   // 창을 만들기 전에 불러야 한다
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new DDayForm());
+        using (var one = new SingleInstance(Application.ExecutablePath)) {
+            if (!one.IsFirst) { one.Signal(); return; }     // 이미 켜져 있으면 그 창을 앞으로 부르고 끝낸다
+            var form = new DDayForm();
+            one.Listen(form, form.ShowWidget);
+            Application.Run(form);
+        }
+    }
+}
+
+// ── 중복 실행 방지 (Single instance) ─────────────────────────
+// 창을 숨겨 둔 채 exe를 다시 실행해도 두 개가 뜨지 않게 한다. 폴더가 다르면 다른 앱으로 본다
+class SingleInstance : IDisposable {
+    readonly System.Threading.EventWaitHandle signal;
+    System.Threading.RegisteredWaitHandle wait;
+    public readonly bool IsFirst;
+
+    public SingleInstance(string exePath) {
+        uint h = 2166136261;                                // 경로로 만든 이름 (FNV-1a hash)
+        foreach (char c in exePath.ToLowerInvariant()) h = unchecked((h ^ c) * 16777619);
+        signal = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset,
+                                                      "D-Day_Desk_" + h.ToString("x8"), out IsFirst);
+    }
+    public void Signal() { Native.AllowForeground(); signal.Set(); }
+
+    public void Listen(Control target, MethodInvoker action) {
+        wait = System.Threading.ThreadPool.RegisterWaitForSingleObject(signal, delegate {
+            try { if (target.IsHandleCreated) target.BeginInvoke(action); }
+            catch (InvalidOperationException) {}            // 막 종료되는 중
+        }, null, -1, false);
+    }
+    public void Dispose() {
+        if (wait != null) wait.Unregister(null);
+        signal.Close();
     }
 }
 
@@ -3136,7 +3188,7 @@ static class Program {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v8.0";
+    public const string VERSION      = "v8.1";
     public const string RELEASE_DATE = "2026.12.23";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string COPYRIGHT    = "© 2026 김민수";
@@ -3158,6 +3210,10 @@ static class Native {
     public static readonly bool IsWindows = Environment.OSVersion.Platform == PlatformID.Win32NT;
 
     public static bool RoundsWindows { get; private set; }     // 창 관리자가 모서리를 깎아 주는지
+
+    // 방금 실행된 앱이 가진 '맨 앞으로 나올 권한'을 다른 프로세스에 넘긴다
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int processId);
+    public static void AllowForeground() { if (IsWindows) AllowSetForegroundWindow(-1); }
 
     public static void SetDpiAware() { if (IsWindows) SetProcessDPIAware(); }
 
@@ -3206,6 +3262,7 @@ class DDayForm : Form {
     int   opacityPct;
     bool  topMostEnabled;
     bool  sortByDate;
+    bool  closeToTray;    // 닫으면 종료하지 않고 System Tray에 남는다 (Background)
     ColorMode colorMode;
     bool  lightMode;      // 지금 라이트 화면인지 (Auto면 Windows를 따라 바뀜)
     float scale = 1.0f;
@@ -3223,7 +3280,8 @@ class DDayForm : Form {
     readonly CardBoard board = new CardBoard();
     readonly ToolTip   tips  = new ToolTip();
     ContextMenuStrip   popup;
-    NotifyIcon         tray;
+    readonly NotifyIcon tray = new NotifyIcon { Text = AppInfo.NAME };
+    Look               trayLook;      // 트레이 메뉴를 만들 때 쓴 색
 
     // 시계/자동 갱신
     Timer    clockTimer;
@@ -3239,6 +3297,7 @@ class DDayForm : Form {
     // 화면 요소. 한 번만 만들고, 바뀔 때는 값과 위치만 고친다
     readonly ChipButton chip    = new ChipButton { Px=16, Arrow=true, Flat=true, TabStop=false };
     readonly Toolbar    toolbar = new Toolbar();
+    readonly Toolbar.Item closeTool;
     readonly TextLabel  clockLbl, creditLbl, emptyLbl;
     int autoWidth;
 
@@ -3252,13 +3311,16 @@ class DDayForm : Form {
         settingsFile = Path.Combine(baseDir, "settings.txt");
 
         FormBorderStyle = FormBorderStyle.None;
-        ShowInTaskbar   = true;
+        ShowInTaskbar   = false;      // 작업 표시줄 대신 System Tray에 아이콘을 둔다
         StartPosition   = FormStartPosition.Manual;
         Text            = AppInfo.NAME;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
 
         string iconPath = Path.Combine(baseDir, "icon.ico");
         if (File.Exists(iconPath)) Icon = new Icon(iconPath);
+        tray.Icon = File.Exists(iconPath) ? new Icon(iconPath, SystemInformation.SmallIconSize) : SystemIcons.Application;
+        tray.MouseClick        += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowWidget(); };
+        tray.BalloonTipClicked += delegate { ShowWidget(); };
 
         FirstRun.Prepare(baseDir, AutoStart.Migrate(Application.ExecutablePath));
 
@@ -3277,7 +3339,8 @@ class DDayForm : Form {
         AddTool("refresh",  "새로고침",  delegate { toolbar.Spin(2); BeginInvoke((MethodInvoker)Build); });
         AddTool("edit",     "전체 편집", delegate { BeginInvoke((MethodInvoker)OpenEditor); });
         AddTool("settings", "설정",      delegate { BeginInvoke((MethodInvoker)OpenSettings); });
-        AddTool("close",    "종료",      delegate { SavePos(); Close(); }).Danger = true;
+        closeTool = AddTool("close", "종료", delegate { Close(); });
+        closeTool.Danger = true;
         toolbar.MouseUp += ChildMouseUp;
         Controls.Add(toolbar);
 
@@ -3295,7 +3358,11 @@ class DDayForm : Form {
         MouseMove  += OnFormMouseMove;
         MouseUp    += OnFormMouseUp;
         MouseLeave += delegate { if (resizing == 0) Cursor = Cursors.Default; };
-        FormClosing += delegate(object s, FormClosingEventArgs e) { SavePos(); };
+        FormClosing += delegate(object s, FormClosingEventArgs e) {
+            SavePos();
+            // ×와 Alt+F4만 숨긴다. 메뉴의 종료나 Windows 종료는 막지 않는다
+            if (closeToTray && e.CloseReason == CloseReason.UserClosing) { e.Cancel = true; Hide(); }
+        };
 
         displayHandler = delegate {
             if (IsHandleCreated && !IsDisposed) BeginInvoke((MethodInvoker)EnsureOnScreen);
@@ -3325,7 +3392,9 @@ class DDayForm : Form {
                 displayHandler = null;
             }
             if (popup != null) { popup.Dispose(); popup = null; }
-            if (tray  != null) { tray.Visible = false; tray.Dispose(); tray = null; }
+            tray.Visible = false;      // 남겨 두면 종료 뒤에도 빈 아이콘이 보인다
+            if (tray.ContextMenuStrip != null) tray.ContextMenuStrip.Dispose();
+            tray.Dispose();
             tips.Dispose();
         }
         base.Dispose(disposing);
@@ -3345,6 +3414,7 @@ class DDayForm : Form {
         opacityPct     = 93;
         topMostEnabled = false;
         sortByDate     = true;
+        closeToTray    = false;
         colorMode      = File.Exists(settingsFile) ? ColorMode.Dark : ColorMode.Auto;
         scale          = 1.0f;
         // 예전 버전에서 올라온 설정에는 view가 없다 → 쓰던 화면 그대로
@@ -3367,6 +3437,10 @@ class DDayForm : Form {
                     if (l.StartsWith("sort=")) {
                         bool b;
                         if (bool.TryParse(l.Substring(5).Trim(), out b)) sortByDate = b;
+                    }
+                    if (l.StartsWith("closetotray=")) {
+                        bool b;
+                        if (bool.TryParse(l.Substring(12).Trim(), out b)) closeToTray = b;
                     }
                     if (l.StartsWith("mode=")) {
                         ColorMode v;
@@ -3418,6 +3492,7 @@ class DDayForm : Form {
                 "opacity=" + opacityPct  + "\r\n" +
                 "topmost=" + topMostEnabled.ToString().ToLower() + "\r\n" +
                 "sort="    + sortByDate.ToString().ToLower() + "\r\n" +
+                "closetotray=" + closeToTray.ToString().ToLower() + "\r\n" +
                 "mode="    + colorMode.ToString().ToLower() + "\r\n" +
                 "scale="   + (int)Math.Round(scale * 100) + "\r\n" +
                 "view="    + view.ToString().ToLower() + "\r\n" +
@@ -3429,13 +3504,14 @@ class DDayForm : Form {
         } catch {}
     }
 
-    public void ApplySettings(string themeKey, int opacityVal, bool topMost, bool sort, ColorMode mode) {
+    public void ApplySettings(string themeKey, int opacityVal, bool topMost, bool sort, bool toTray, ColorMode mode) {
         colorMode      = mode;
         lightMode      = SystemTheme.IsLight(mode, lightMode);
         look           = new Look(Themes.Get(themeKey, lightMode), lightMode);
         opacityPct     = opacityVal;
         topMostEnabled = topMost;
         sortByDate     = sort;
+        closeToTray    = toTray;
         Opacity        = opacityPct / 100.0;
         TopMost        = topMostEnabled;
         SaveSettings();
@@ -3643,7 +3719,7 @@ class DDayForm : Form {
     // ── 하위 창 ───────────────────────────────────────────
     void OpenSettings() {
         string exePath = Application.ExecutablePath;
-        using (var sf = new SettingsForm(this, opacityPct, topMostEnabled, sortByDate, colorMode, look, exePath)) {
+        using (var sf = new SettingsForm(this, opacityPct, topMostEnabled, sortByDate, closeToTray, colorMode, look, exePath)) {
             Native.CenterOnScreenOf(sf, this);
             sf.ShowDialog(this);
         }
@@ -3782,9 +3858,52 @@ class DDayForm : Form {
         FlatMenu.Add(m, "창 크기를 내용에 맞춤", custom.IsEmpty, AutoSizeWindow);
         m.Items.Add(new ToolStripSeparator());
         FlatMenu.Add(m, "설정", false, OpenSettings);
-        FlatMenu.Add(m, "종료", false, delegate { SavePos(); Close(); });
+        FlatMenu.Add(m, "종료", false, Application.Exit);
         m.Show(at, p);
     }
+
+    // ── System Tray (작업 표시줄 오른쪽 알림 영역) ───────────
+    // 숨겨져 있거나 다른 창에 가려진 위젯을 앞으로 꺼낸다
+    public void ShowWidget() {
+        Form dialog = OpenDialog();
+        if (dialog != null) { dialog.Activate(); return; }
+        Show();
+        EnsureOnScreen();
+        Activate();
+    }
+
+    Form OpenDialog() {
+        Form top = null;
+        foreach (Form f in Application.OpenForms) if (f is PopupForm && f.Visible) top = f;   // 마지막에 열린 것이 맨 위
+        return top;
+    }
+
+    // 하위 창이 열려 있을 때는 그 창을 먼저 끝내게 한다
+    void FromTray(MethodInvoker action) {
+        ShowWidget();
+        if (OpenDialog() == null) action();
+    }
+
+    void BuildTray() {
+        closeTool.Hint = closeToTray ? "닫기 (백그라운드에서 계속 실행)" : "종료";
+        if (trayLook != look) {
+            trayLook = look;
+            if (tray.ContextMenuStrip != null) tray.ContextMenuStrip.Dispose();
+            var m = FlatMenu.New(look);
+            FlatMenu.Add(m, "위젯 보기", false, ShowWidget);
+            var hide = FlatMenu.Add(m, "위젯 숨기기", false, Hide);
+            m.Items.Add(new ToolStripSeparator());
+            FlatMenu.Add(m, "일정 추가", false, delegate { FromTray(AddEvent); });
+            FlatMenu.Add(m, "설정",      false, delegate { FromTray(OpenSettings); });
+            m.Items.Add(new ToolStripSeparator());
+            FlatMenu.Add(m, "종료", false, Application.Exit);
+            m.Opening += delegate { hide.Enabled = Visible && OpenDialog() == null; };
+            tray.ContextMenuStrip = m;
+        }
+    }
+
+    // 창이 처음 나타날 때 아이콘도 함께 띄운다
+    protected override void OnLoad(EventArgs e) { base.OnLoad(e); tray.Visible = true; }
 
     // ── 알림 (Notification) ───────────────────────────────
     public static string AlarmText(List<DEvent> events, DateTime today) {
@@ -3806,12 +3925,6 @@ class DDayForm : Form {
         SaveSettings();
         string text = AlarmText(EventStore.Load(eventsFile), now.Date);
         if (text.Length == 0) return;
-        if (tray == null) {
-            tray = new NotifyIcon { Icon = Icon ?? SystemIcons.Application, Text = AppInfo.NAME };
-            tray.BalloonTipClosed  += delegate { tray.Visible = false; };
-            tray.BalloonTipClicked += delegate { tray.Visible = false; Activate(); };
-        }
-        tray.Visible = true;
         tray.ShowBalloonTip(10000, "오늘의 D-Day 알림", text, ToolTipIcon.None);
     }
 
@@ -3845,6 +3958,7 @@ class DDayForm : Form {
         chip.Tag  = classic ? (object)look.Ac : null;
         chip.Px   = 17 * scale;
         toolbar.Items[0].Glyph = ViewGlyphs[(int)view];
+        BuildTray();
 
         clockLbl.Text = FooterNow();
         clockLbl.Px   = 12.5f * scale;
