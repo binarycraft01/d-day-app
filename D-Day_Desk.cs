@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("8.6.0.0")]
+[assembly: AssemblyVersion("8.7.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 // 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
@@ -294,6 +294,11 @@ static class Animator {
         if (!timer.Enabled) { clock.Reset(); clock.Start(); timer.Start(); }
     }
 
+    // 마우스를 계속 움직이면 WM_TIMER가 뒤로 밀린다. 창 크기를 끄는 동안에는 직접 불러 움직임이 멈추지 않게 한다
+    public static void CatchUp() {
+        if (timer != null && timer.Enabled && clock.ElapsedMilliseconds >= 15) Tick(null, EventArgs.Empty);
+    }
+
     static void Tick(object s, EventArgs e) {
         float dt = Math.Min(0.05f, (float)clock.Elapsed.TotalSeconds);
         clock.Reset(); clock.Start();
@@ -347,6 +352,34 @@ class UiControl : Control {
         Draw(e.Graphics);
     }
     protected virtual void Draw(Graphics g) {}
+
+    // 부모의 그림판에 안쪽 컨트롤까지 함께 그린다
+    public void Compose(Graphics g, Size parent) {
+        if (!Visible || Width <= 0 || Height <= 0 || !Bounds.IntersectsWith(new Rectangle(Point.Empty, parent))) return;
+        GraphicsState st = g.Save();
+        g.TranslateTransform(Left, Top);
+        g.IntersectClip(new Rectangle(0, 0, Width, Height));
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        Draw(g);
+        for (int i = Controls.Count - 1; i >= 0; i--) {
+            var u = Controls[i] as UiControl;
+            if (u == null) continue;
+            var seen = new Rectangle(Left + u.Left, Top + u.Top, u.Width, u.Height);
+            if (seen.IntersectsWith(new Rectangle(Point.Empty, parent))) u.Compose(g, Size);
+        }
+        g.Restore(st);
+    }
+
+    // Windows는 컨트롤을 옮길 때 예전 화면 조각을 복사해 쓴다. 창 크기를 끄는 중에는 어긋난 조각이 남아
+    // 글자가 깨져 보이므로 복사하지 않고 새로 그리게 한다. 스크롤되는 목록은 복사가 더 매끄러워 그대로 둔다
+    protected override void WndProc(ref Message m) {
+        const int WM_WINDOWPOSCHANGING = 0x46, SWP_NOREDRAW = 8, SWP_NOCOPYBITS = 0x100;
+        if (m.Msg == WM_WINDOWPOSCHANGING && Native.IsWindows && !(Parent is ScrollPane)) {
+            int at = IntPtr.Size * 2 + 16;      // WINDOWPOS.flags
+            Marshal.WriteInt32(m.LParam, at, Marshal.ReadInt32(m.LParam, at) | SWP_NOCOPYBITS | (WindowFrame.Moving ? SWP_NOREDRAW : 0));
+        }
+        base.WndProc(ref m);
+    }
 
     // 눌렀을 때 살짝 줄어드는 네모
     protected RectangleF Squeezed(float amount) {
@@ -1473,7 +1506,7 @@ class IconButton : ActionControl {
 // ── 위젯 위쪽 버튼 묶음 (Toolbar) ────────────────────────────
 // 강조 표시 하나가 버튼 사이를 미끄러진다
 class Toolbar : UiControl {
-    public class Item { public string Glyph, Hint; public bool Accent, Danger; public Action<Point> Click; }
+    public class Item { public string Glyph, Hint; public bool Accent; public Action<Point> Click; }
     public readonly List<Item> Items = new List<Item>();
     readonly Spring pos = new Spring(0, 420, 32), spin = new Spring(0, 90, 16);
     readonly ToolTip tip = new ToolTip();
@@ -1518,10 +1551,89 @@ class Toolbar : UiControl {
             var st = g.Save();
             g.TranslateTransform(cx, cy);
             if (i == spinning) g.RotateTransform(spin.X);
-            Color col = Items[i].Accent ? Look.Ac : i != hot ? Look.Sub : Items[i].Danger ? Look.Red : Look.Tx;
+            Color col = Items[i].Accent ? Look.Ac : i == hot ? Look.Tx : Look.Sub;
             Icons.DrawGlyph(g, Items[i].Glyph, new RectangleF(-s / 2, -s / 2, s, s), col);
             g.Restore(st);
         }
+    }
+}
+
+// ── 창 오른쪽 위의 최소화, 최대화, 닫기 (Caption buttons) ─────
+// Windows 기본 창과 같은 모양과 순서
+class CaptionButtons : UiControl {
+    public const int CELL = 46, TALL = 32;
+    public bool   Maximized;
+    public string CloseHint = "닫기";
+    public float  Scale1 = 1f;           // 화면 배율
+    public event MethodInvoker Minimize, ToggleMaximize, CloseWindow;
+    readonly ToolTip tip = new ToolTip();
+    int hot = -1, press = -1;
+
+    protected override void Dispose(bool d) { if (d) tip.Dispose(); base.Dispose(d); }
+
+    int At(Point p) { return ClientRectangle.Contains(p) ? Math.Min(2, p.X * 3 / Math.Max(1, Width)) : -1; }
+    string HintOf(int i) { return i == 0 ? "최소화" : i == 1 ? (Maximized ? "이전 크기로 복원" : "최대화") : i == 2 ? CloseHint : ""; }
+
+    void SetHot(int i) {
+        if (i == hot) return;
+        hot = i;
+        tip.SetToolTip(this, HintOf(i));
+        Invalidate();
+    }
+    protected override void OnMouseMove(MouseEventArgs e)  { SetHot(At(e.Location)); base.OnMouseMove(e); }
+    protected override void OnMouseLeave(EventArgs e)      { SetHot(-1); base.OnMouseLeave(e); }
+    protected override void OnMouseDown(MouseEventArgs e)  { press = e.Button == MouseButtons.Left ? At(e.Location) : -1; Invalidate(); base.OnMouseDown(e); }
+    protected override void OnMouseUp(MouseEventArgs e) {
+        int i = press;
+        press = -1;
+        Invalidate();
+        base.OnMouseUp(e);
+        if (i < 0 || e.Button != MouseButtons.Left || At(e.Location) != i) return;    // 누른 채 밖에서 떼면 취소
+        SetHot(-1);
+        MethodInvoker run = i == 0 ? Minimize : i == 1 ? ToggleMaximize : CloseWindow;
+        if (run != null) run();
+    }
+
+    // 맨 위와 오른쪽 몇 픽셀은 창에 넘겨 크기 조절을 할 수 있게 한다
+    protected override void WndProc(ref Message m) {
+        base.WndProc(ref m);
+        if (m.Msg != 0x84 || Maximized) return;       // WM_NCHITTEST
+        long v = m.LParam.ToInt64();
+        Point p = PointToClient(new Point((short)(v & 0xFFFF), (short)((v >> 16) & 0xFFFF)));
+        int edge = Math.Max(3, Ui.Px(4));
+        if (p.Y < edge || p.X >= Width - edge) m.Result = (IntPtr)(-1);     // HTTRANSPARENT
+    }
+
+    protected override void Draw(Graphics g) {
+        g.SmoothingMode = SmoothingMode.None;         // 가로세로 선은 번지지 않게
+        int d = Math.Max(8, (int)Math.Round(10 * Scale1)), t = Math.Max(1, (int)Scale1);
+        for (int i = 0; i < 3; i++) {
+            int x0 = Width * i / 3, x1 = Width * (i + 1) / 3;
+            bool on = i == hot && (press < 0 || press == i), down = on && press == i, red = i == 2 && on;
+            if (on) using (var b = new SolidBrush(red ? Color.FromArgb(down ? 200 : 255, 196, 43, 28) : down ? Look.Fill : Look.FillHover))
+                g.FillRectangle(b, x0, 0, x1 - x0, Height);
+            int x = x0 + (x1 - x0 - d) / 2, y = (Height - d) / 2;
+            Color c = red ? Color.White : Look.Tx;
+            using (var b = new SolidBrush(c)) {
+                if (i == 0) g.FillRectangle(b, x, y + d / 2, d, t);
+                else if (i == 1 && !Maximized) Box(g, b, x, y, d, t);
+                else if (i == 1) {
+                    int o = Math.Max(2, d / 5), s = d - o;
+                    Box(g, b, x, y + o, s, t);
+                    g.FillRectangle(b, x + o, y, s, t);          // 뒤 창은 앞 창에 가려지지 않은 두 변만
+                    g.FillRectangle(b, x + d - t, y, t, s);
+                }
+            }
+            if (i == 2) using (var pen = new Pen(c, t * 1.1f)) {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.DrawLine(pen, x, y, x + d - 1, y + d - 1);
+                g.DrawLine(pen, x + d - 1, y, x, y + d - 1);
+            }
+        }
+    }
+    static void Box(Graphics g, Brush b, int x, int y, int s, int t) {
+        g.FillRectangle(b, x, y, s, t); g.FillRectangle(b, x, y + s - t, s, t);
+        g.FillRectangle(b, x, y, t, s); g.FillRectangle(b, x + s - t, y, t, s);
     }
 }
 
@@ -2203,13 +2315,14 @@ class CardPainter : IDisposable {
     public void ClearSized() { Clear(cache); }   // 카드 크기만 바뀌었을 때
 
     // 비율을 유지하며 칸을 꽉 채우게 자른다 (Cover fit) + 글자가 읽히게 어둡게 덮는다
-    static Bitmap Cover(Bitmap src, int w, int h) {
+    public bool Fast;      // 창 크기를 끄는 동안에는 사진을 빠르게 줄인다
+    static Bitmap Cover(Bitmap src, int w, int h, bool fast) {
         var bmp = new Bitmap(w, h);
         float k  = Math.Max(w / (float)src.Width, h / (float)src.Height);
         float sw = w / k, sh = h / k;
         using (var g = Graphics.FromImage(bmp)) {
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.PixelOffsetMode   = PixelOffsetMode.HighQuality;
+            g.InterpolationMode = fast ? InterpolationMode.Bilinear : InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode   = fast ? PixelOffsetMode.HighSpeed  : PixelOffsetMode.HighQuality;
             g.DrawImage(src, new Rectangle(0, 0, w, h),
                 (src.Width - sw) / 2f, (src.Height - sh) / 2f, sw, sh, GraphicsUnit.Pixel);
             using (var lb = new LinearGradientBrush(new Rectangle(0, -1, w, h + 2), Color.FromArgb(110, 0, 0, 0), Color.FromArgb(140, 0, 0, 0), 90f)) {
@@ -2231,7 +2344,7 @@ class CardPainter : IDisposable {
         Bitmap src;
         if (!sources.TryGetValue(name, out src))
             sources[name] = src = ImageStore.Load(name);   // 읽지 못한 사진도 기억해 매초 다시 읽지 않는다
-        cache[key] = b = src == null ? null : Cover(src, w, h);
+        cache[key] = b = src == null ? null : Cover(src, w, h, Fast);
         return b;
     }
 
@@ -2249,7 +2362,7 @@ class CardPainter : IDisposable {
         else if (today)     { fill = look.Paint(ev.ColorKey); name = num = Ui.ReadableOn(fill); sub = Color.FromArgb(205, name); }
         else if (info.Near) { fill = Ui.Blend(look.Surface, tint, look.Light ? 0.10f : 0.20f); num = tint; }
 
-        Bitmap temp = photo == null ? null : Cover(photo, r.Width, r.Height);
+        Bitmap temp = photo == null ? null : Cover(photo, r.Width, r.Height, false);
         Bitmap bg   = temp ?? Photo(ev.Image, r.Width, r.Height);
         if (bg != null) {
             name = num = Color.White; sub = Color.FromArgb(215, 255, 255, 255);
@@ -2337,6 +2450,72 @@ class CardPainter : IDisposable {
     }
 }
 
+// ── 창 한 장으로 그리기 (Offscreen compositing) ──────────────
+// 컨트롤마다 따로 그리면 크기가 바뀔 때 덜 그려진 모습이 잠깐씩 보인다. 새 크기의 화면 전체를
+// 메모리에 먼저 그려 두고, 창 크기가 바뀌는 순간 한 번에 옮긴다 (Double buffering을 창 단위로 넓힌 것)
+class WindowFrame : IDisposable {
+    [DllImport("user32.dll")] static extern IntPtr GetDCEx(IntPtr h, IntPtr region, uint flags);
+    [DllImport("user32.dll")] static extern int    ReleaseDC(IntPtr h, IntPtr dc);
+    [DllImport("user32.dll")] static extern bool   RedrawWindow(IntPtr h, IntPtr rect, IntPtr region, uint flags);
+
+    public static bool Moving;      // 컨트롤 자리를 옮기는 중이라 Windows가 다시 그릴 필요가 없음
+
+    readonly Form form;
+    readonly BufferedGraphicsContext context = new BufferedGraphicsContext();
+    BufferedGraphics buffer;
+    Size cap;
+    bool ready;
+
+    public WindowFrame(Form f) { form = f; }
+    public void Dispose() { Release(); context.Dispose(); }
+    public void Release() { if (buffer != null) { buffer.Dispose(); buffer = null; } cap = Size.Empty; ready = false; }
+
+    public bool Usable { get { return Native.IsWindows && form.IsHandleCreated && form.Visible; } }
+
+    // 컨트롤은 이미 새 자리에 있어야 한다. under = 창 바탕에 그릴 것
+    public void Render(Size size, Action<Graphics> under) {
+        if (buffer == null || size.Width > cap.Width || size.Height > cap.Height) {
+            Release();
+            Size wa = Screen.FromControl(form).WorkingArea.Size;     // 끄는 동안 다시 만들지 않게 넉넉히
+            cap = new Size(Math.Max(size.Width, wa.Width), Math.Max(size.Height, wa.Height));
+            context.MaximumBuffer = new Size(cap.Width + 1, cap.Height + 1);
+            using (var g = Graphics.FromHwnd(form.Handle)) buffer = context.Allocate(g, new Rectangle(Point.Empty, cap));
+        }
+        Graphics b = buffer.Graphics;
+        GraphicsState st = b.Save();
+        b.SetClip(new Rectangle(Point.Empty, size));
+        b.Clear(form.BackColor);
+        under(b);
+        for (int i = form.Controls.Count - 1; i >= 0; i--) {
+            var u = form.Controls[i] as UiControl;
+            if (u != null) u.Compose(b, size);
+        }
+        b.Restore(st);
+        ready = true;
+    }
+
+    // 그려 둔 화면을 창과 컨트롤 위에 한 번에 옮긴다
+    public void Present() {
+        const uint DCX_CACHE = 2, RDW_VALIDATE = 8, RDW_NOERASE = 0x20, RDW_ALLCHILDREN = 0x80;
+        if (!ready) return;
+        ready = false;
+        IntPtr dc = GetDCEx(form.Handle, IntPtr.Zero, DCX_CACHE);
+        if (dc == IntPtr.Zero) { Native.RedrawNow(form); return; }
+        try { buffer.Render(dc); } finally { ReleaseDC(form.Handle, dc); }
+        RedrawWindow(form.Handle, IntPtr.Zero, IntPtr.Zero, RDW_VALIDATE | RDW_NOERASE | RDW_ALLCHILDREN);
+    }
+
+    // 창이 커지는 순간 Windows가 새 자리를 지우라고 부른다(WM_ERASEBKGND). 이때 칠하지 않으면 검은색으로 남는다
+    public bool Erase(ref Message m) {
+        if (m.Msg != 0x14 || !Native.IsWindows || m.WParam == IntPtr.Zero) return false;
+        if (ready) buffer.Render(m.WParam);
+        else using (var g = Graphics.FromHdc(m.WParam))
+             using (var b = new SolidBrush(form.BackColor)) g.FillRectangle(b, form.ClientRectangle);
+        m.Result = (IntPtr)1;
+        return true;
+    }
+}
+
 // ── 카드 목록 (Card grid) ────────────────────────────────────
 // 카드마다 컨트롤을 만들지 않고 한 컨트롤이 전부 그린다 (Custom drawing).
 // 카드 그림은 한 번 그려 보관하고, 움직일 때는 그 그림을 옮기기만 한다
@@ -2357,7 +2536,7 @@ class CardBoard : UiControl {
 
     float    k = 1f;
     ViewMode view;
-    int      contentH, hover = -1, press = -1;
+    int      layoutW, lastCols, contentH, hover = -1, press = -1;
     Point    downAt;
     bool     down;
 
@@ -2378,7 +2557,7 @@ class CardBoard : UiControl {
     // 오른쪽 끝 여백은 스크롤 표시 자리, 위아래와 왼쪽 여백은 카드가 커질 자리
     public const int GUTTER = 10, BLEED = 4;
     const int ROW_H = 54;
-    int CardsWidth { get { return Width - S(GUTTER) - S(BLEED); } }
+    int CardsWidth { get { return layoutW - S(GUTTER) - S(BLEED); } }
 
     public int ContentHeight { get { return contentH; } }
     public int Scroll        { get { return (int)Math.Round(scroll.Target); } }
@@ -2415,18 +2594,22 @@ class CardBoard : UiControl {
             items.Add(it);
         }
         foreach (Item o in old) o.Drop();
-        Relayout();
+        // 자리는 창 너비가 정해진 뒤 Relayout이 잡는다
     }
 
     // 폭에 맞춰 열 수와 카드 크기를 다시 정한다 (Responsive layout)
-    public void Relayout() {
+    // live = 창 크기를 끄는 중. 카드 크기는 바로 따라가고(그림을 늘리지 않아 글자가 선명하다),
+    // 열 수가 바뀔 때만 자리를 옮겨 간다
+    public void Relayout(int width, bool live) {
+        layoutW = width; painter.Fast = live;
         bool rows = view == ViewMode.List || view == ViewMode.Classic;
         int gap   = rows ? 0 : S(10), W = CardsWidth, off = S(BLEED);
         int minW  = S(view == ViewMode.Small ? 140 : 300);
         int cols  = rows ? 1 : Math.Max(1, (W + gap) / (minW + gap));
         int w     = Math.Max(10, (W - gap * (cols - 1)) / cols);
         int h     = view == ViewMode.Small ? w : S(view == ViewMode.Medium ? 84 : view == ViewMode.Large ? 200 : ROW_H);
-        bool resized = false;
+        bool resized = false, follow = live && cols == lastCols;
+        lastCols = cols;
         for (int i = 0; i < items.Count; i++) {
             Item it = items[i];
             var r = new Rectangle(off + i % cols * (w + gap), off + i / cols * (h + gap), w, h);
@@ -2437,11 +2620,21 @@ class CardBoard : UiControl {
                 it.Show.Jump(Math.Max(-0.5f, -0.06f * i));   // 차례로 떠오르게 (Stagger)
                 it.Show.Target = 1;
             }
+            if (follow) { it.X.X += r.X - it.X.Target; it.Y.X += r.Y - it.Y.Target; }
+            if (live)   { it.W.Jump(w); it.H.Jump(h); }
             it.X.Target = r.X; it.Y.Target = r.Y; it.W.Target = w; it.H.Target = h;
         }
         if (resized) painter.ClearSized();
         contentH = items.Count == 0 ? 0 : items[items.Count - 1].Rect.Bottom + off;
         Animate();
+    }
+
+    // 크기 조절이 끝나면 빠르게 그린 사진을 제대로 다시 그린다
+    public void EndLive() {
+        painter.Fast = false;
+        painter.ClearSized();
+        foreach (Item it in items) it.Drop();
+        Invalidate();
     }
 
     protected override bool StepAnim(float dt) {
@@ -2547,6 +2740,11 @@ class CardBoard : UiControl {
                 if (a <= 0 || r.Bottom < 0 || r.Y > Height || r.Width < 1 || r.Height < 1) continue;
                 if (rows && it.Lift.X > 0.01f)
                     Ui.Plate(g, new RectangleF(r.X, r.Y + 1, r.Width - 1, r.Height - 3), 14 * k, Ui.Fade(Look.Fill, it.Lift.X));
+                // 다 커진 카드는 그림을 늘리지 않고 그 크기로 새로 그려 글자가 흐려지지 않게 한다
+                if (!rows && a >= 1 && it.Lift.X == 1 && it.W.X == it.Rect.Width && it.H.X == it.Rect.Height) {
+                    painter.Card(g, Rectangle.Round(r), it.Ev, it.Info, Look, k * r.Width / it.Rect.Width, view, null);
+                    continue;
+                }
                 Bitmap f = FaceOf(it);
                 bool still = a >= 1 && Math.Abs(r.Width - f.Width) < 0.5f && Math.Abs(r.Height - f.Height) < 0.5f;
                 if (still) { g.DrawImageUnscaled(f, (int)Math.Round(r.X), (int)Math.Round(r.Y)); continue; }
@@ -2575,6 +2773,7 @@ class PopupForm : Form {
 
     protected PopupForm(string title, int width, Look look) {
         this.look = look;
+        Frame = new WindowFrame(this);
         FW = width;
         AutoScaleMode   = AutoScaleMode.None;
         FormBorderStyle = FormBorderStyle.None;
@@ -2595,6 +2794,10 @@ class PopupForm : Form {
     protected override CreateParams CreateParams {
         get { var cp = Native.HideFromTaskbar(base.CreateParams); cp.ClassStyle |= 0x20000; return cp; }   // 그림자 (CS_DROPSHADOW)
     }
+
+    protected readonly WindowFrame Frame;
+    protected override void Dispose(bool disposing) { if (disposing) Frame.Dispose(); base.Dispose(disposing); }
+    protected override void WndProc(ref Message m) { if (Frame == null || !Frame.Erase(ref m)) base.WndProc(ref m); }
 
     protected override void OnKeyDown(KeyEventArgs e) {
         if (e.KeyCode == Keys.Escape) Close();
@@ -2755,20 +2958,30 @@ class TemplateForm : PopupForm {
         MinimumSize = new Size(Ui.Px(360), Ui.Px(580));
         ClientSize  = new Size(Math.Min(wa.Width,  Ui.Px(Custom.IsEmpty ? FW  : Custom.Width)),
                                Math.Min(wa.Height, Ui.Px(Custom.IsEmpty ? 720 : Custom.Height)));
-        Arrange();
+        Place(ClientSize);
         Filter(EventTemplate.Categories[0]);
     }
 
     // ── 창 크기 조절 (Resize) ─────────────────────────────
     // 테두리가 없는 창이라, 가장자리에 마우스가 오면 Windows에 테두리라고 알려 준다 (Hit test)
     protected override void WndProc(ref Message m) {
-        const int WM_NCHITTEST = 0x84, WM_EXITSIZEMOVE = 0x232;
+        const int WM_NCHITTEST = 0x84, WM_EXITSIZEMOVE = 0x232, WM_WINDOWPOSCHANGING = 0x46;
         base.WndProc(ref m);
+        // 크기가 바뀌기 직전에 새 크기의 화면을 미리 그려 둔다
+        if (m.Msg == WM_WINDOWPOSCHANGING && ready && Frame.Usable) {
+            int at = IntPtr.Size * 2, flags = Marshal.ReadInt32(m.LParam, at + 16);
+            var size = new Size(Marshal.ReadInt32(m.LParam, at + 8), Marshal.ReadInt32(m.LParam, at + 12));
+            if ((flags & 1) == 0 && size != ClientSize && size.Width > 0) {      // SWP_NOSIZE가 아님
+                Animator.CatchUp();
+                Place(size);
+                Frame.Render(size, delegate(Graphics g) { Ui.Grip(g, size, Ui.Dpi, look.Faint); });
+            }
+        }
         if (m.Msg == WM_NCHITTEST && (int)m.Result == 1) {
             long v = m.LParam.ToInt64();
             m.Result = (IntPtr)HitTest(PointToClient(new Point((short)(v & 0xFFFF), (short)((v >> 16) & 0xFFFF))));
         }
-        if (m.Msg == WM_EXITSIZEMOVE) RememberSize();
+        if (m.Msg == WM_EXITSIZEMOVE) { RememberSize(); Frame.Release(); Native.RedrawNow(this); }
     }
 
     // Windows가 정한 번호: 1 안쪽, 10 왼쪽, 11 오른쪽, 12 위, 15 아래, 13과 14와 16과 17 모서리
@@ -2792,9 +3005,9 @@ class TemplateForm : PopupForm {
     protected override void OnResize(EventArgs e) {
         base.OnResize(e);
         if (!ready || ClientSize.Width == 0) return;
-        Arrange();
+        if (placed != ClientSize) Place(ClientSize);
         Native.RoundCorners(this, Ui.Px(20));
-        Invalidate();
+        if (Frame.Usable) Frame.Present(); else Native.RedrawNow(this);
     }
 
     protected override void OnPaint(PaintEventArgs e) {
@@ -2802,10 +3015,18 @@ class TemplateForm : PopupForm {
         Ui.Grip(e.Graphics, ClientSize, Ui.Dpi, look.Faint);
     }
 
+    Size placed;      // 지금 배치가 맞춰진 창 크기
+    void Place(Size size) {
+        placed = size;
+        WindowFrame.Moving = Frame.Usable;
+        SuspendLayout();
+        try { Arrange(size); } finally { WindowFrame.Moving = false; ResumeLayout(false); }
+    }
+
     // 넓어지면 칸 수를 늘린다
-    void Arrange() {
-        int w = ClientSize.Width - Ui.Px(PX) * 2, x0 = Ui.Px(PX), gap = Ui.Px(GAP), y = Ui.Px(TOP);
-        closeBtn.Left = ClientSize.Width - Ui.Px(PX + 30);
+    void Arrange(Size size) {
+        int w = size.Width - Ui.Px(PX) * 2, x0 = Ui.Px(PX), gap = Ui.Px(GAP), y = Ui.Px(TOP);
+        closeBtn.Left = size.Width - Ui.Px(PX + 30);
 
         int cols = w >= Ui.Px(960) ? 9 : w >= Ui.Px(560) ? 5 : 3;
         for (int i = 0; i < tiles.Count; i++) {
@@ -2824,13 +3045,15 @@ class TemplateForm : PopupForm {
         }
         y += Ui.Px(CHIP_H + 8);
 
-        list.SetBounds(x0 - Ui.Px(10), y, w + Ui.Px(20), Math.Max(Ui.Px(ROW_H), ClientSize.Height - y - Ui.Px(FOOT)));
+        list.SetBounds(x0 - Ui.Px(10), y, w + Ui.Px(20), Math.Max(Ui.Px(ROW_H), size.Height - y - Ui.Px(FOOT)));
         ArrangeRows();
     }
 
     void ArrangeRows() {
         int w = list.Width - Ui.Px(12), cols = Math.Max(1, w / Ui.Px(270)), n = list.Inner.Controls.Count, h = Ui.Px(ROW_H);
+        list.Inner.SuspendLayout();
         for (int i = 0; i < n; i++) list.Inner.Controls[i].SetBounds(i % cols * w / cols, i / cols * h, w / cols, h);
+        list.Inner.ResumeLayout(false);
         list.SetContentHeight((n + cols - 1) / cols * h);
     }
 
@@ -3474,7 +3697,7 @@ class SingleInstance : IDisposable {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v8.6";
+    public const string VERSION      = "v8.7";
     public const string RELEASE_DATE = "2026.12.24";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string COPYRIGHT    = "© 2026 김민수";
@@ -3514,13 +3737,24 @@ static class Native {
         if (IsWindows) {
             if (!c.IsHandleCreated) return;      // 핸들이 생길 때 다시 부른다
             try {
-                int round = 2;
+                int round = radius > 0 ? 2 : 1;       // 2 둥글게, 1 각지게
                 if (DwmSetWindowAttribute(c.Handle, 33, ref round, 4) == 0) { RoundsWindows = true; return; }
             } catch (DllNotFoundException) {} catch (EntryPointNotFoundException) {}
         }
         var old = c.Region;
-        using (var gp = Ui.Rounded(new RectangleF(0, 0, c.Width, c.Height), radius)) c.Region = new Region(gp);
+        if (radius <= 0) c.Region = null;
+        else using (var gp = Ui.Rounded(new RectangleF(0, 0, c.Width, c.Height), radius)) c.Region = new Region(gp);
         if (old != null) old.Dispose();
+    }
+
+    [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr h, IntPtr rect, IntPtr region, uint flags);
+
+    // 창과 안쪽 컨트롤을 지금 바로 다 그린다. 미루면(WM_PAINT) 창만 먼저 커져 빈 자리가 보인다
+    public static void RedrawNow(Control c) {
+        if (!c.IsHandleCreated || !c.Visible) { c.Invalidate(true); return; }
+        const uint RDW_INVALIDATE = 1, RDW_ALLCHILDREN = 0x80, RDW_UPDATENOW = 0x100;
+        if (IsWindows) RedrawWindow(c.Handle, IntPtr.Zero, IntPtr.Zero, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+        else c.Refresh();
     }
 
     // 창 이동 모달 루프 시작. SendMessage는 드래그가 끝나야 반환된다.
@@ -3585,11 +3819,16 @@ class DDayForm : Form {
     int       resizing;               // 끌고 있는 가장자리 (EDGE_ 조합, 0 = 아님)
     Point     resizeStart;
     Rectangle resizeBounds;
+    bool      maximized;              // 모니터 작업 영역을 꽉 채움 (직접 정한 크기는 custom에 그대로 남는다)
+    Point     restoreAt;              // 최대화 전 위치
+    bool      settling;               // 가로로 끌고 놓은 뒤 높이를 내용에 맞추는 중
+    readonly Spring settle = new Spring(0, 260, 32);
 
     // 화면 요소. 한 번만 만들고, 바뀔 때는 값과 위치만 고친다
     readonly ChipButton chip    = new ChipButton { Px=16, Arrow=true, Flat=true, TabStop=false };
     readonly Toolbar    toolbar = new Toolbar();
-    readonly Toolbar.Item closeTool;
+    readonly CaptionButtons caption = new CaptionButtons();
+    readonly WindowFrame frame;
     readonly TextLabel  titleLbl, clockLbl, creditLbl, emptyLbl;
     int  autoWidth;
     bool empty;           // 보여줄 일정이 없음
@@ -3603,6 +3842,7 @@ class DDayForm : Form {
         posFile      = Path.Combine(baseDir, "position.txt");
         settingsFile = Path.Combine(baseDir, "settings.txt");
 
+        frame           = new WindowFrame(this);
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar   = false;      // 작업 표시줄 대신 System Tray에 아이콘을 둔다
         StartPosition   = FormStartPosition.Manual;
@@ -3634,10 +3874,13 @@ class DDayForm : Form {
         AddTool("refresh",  "새로고침",  delegate { toolbar.Spin(2); BeginInvoke((MethodInvoker)Build); });
         AddTool("edit",     "전체 편집", delegate { BeginInvoke((MethodInvoker)OpenEditor); });
         AddTool("settings", "설정",      delegate { BeginInvoke((MethodInvoker)OpenSettings); });
-        closeTool = AddTool("close", "종료", delegate { Close(); });
-        closeTool.Danger = true;
         toolbar.MouseUp += ChildMouseUp;
         Controls.Add(toolbar);
+
+        caption.Minimize       += Hide;       // 작업 표시줄 버튼이 없는 창이라 System Tray로 내려간다
+        caption.ToggleMaximize += ToggleMaximize;
+        caption.CloseWindow    += Close;
+        Controls.Add(caption);
 
         titleLbl  = AddText(Tone.Main,  StringAlignment.Near);
         titleLbl.Style = FontStyle.Bold;
@@ -3655,6 +3898,7 @@ class DDayForm : Form {
         MouseDown  += OnFormMouseDown;
         MouseMove  += OnFormMouseMove;
         MouseUp    += OnFormMouseUp;
+        MouseCaptureChanged += delegate { if (!Capture) EndResize(); };     // 끄는 도중 다른 창이 끼어든 경우
         MouseLeave += delegate { if (resizing == 0) Cursor = Cursors.Default; };
         FormClosing += delegate(object s, FormClosingEventArgs e) {
             SavePos();
@@ -3663,7 +3907,7 @@ class DDayForm : Form {
         };
 
         displayHandler = delegate {
-            if (IsHandleCreated && !IsDisposed) BeginInvoke((MethodInvoker)EnsureOnScreen);
+            if (IsHandleCreated && !IsDisposed) BeginInvoke((MethodInvoker)delegate { if (maximized) Arrange(); else EnsureOnScreen(); });
         };
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += displayHandler;
 
@@ -3690,6 +3934,7 @@ class DDayForm : Form {
                 displayHandler = null;
             }
             if (popup != null) { popup.Dispose(); popup = null; }
+            frame.Dispose();
             tray.Visible = false;      // 남겨 두면 종료 뒤에도 빈 아이콘이 보인다
             if (tray.ContextMenuStrip != null) tray.ContextMenuStrip.Dispose();
             tray.Dispose();
@@ -3699,6 +3944,7 @@ class DDayForm : Form {
     }
 
     protected override CreateParams CreateParams { get { return Native.HideFromTaskbar(base.CreateParams); } }
+    protected override void WndProc(ref Message m) { if (frame == null || !frame.Erase(ref m)) base.WndProc(ref m); }
 
     // 화면에 실제로 쓰는 배율. 세로 모니터에서 크게 키워도 버튼이 화면 밖으로 나가지 않게 막는다
     float Fit { get { return Math.Min(scale, Screen.PrimaryScreen.WorkingArea.Width / (390 * Ui.Dpi)); } }
@@ -3889,7 +4135,8 @@ class DDayForm : Form {
     }
 
     void SavePos() {
-        try { File.WriteAllText(posFile, Left + "," + Top); } catch {}
+        Point p = maximized ? restoreAt : Location;
+        try { File.WriteAllText(posFile, p.X + "," + p.Y); } catch {}
     }
 
     // 모니터 분리·해상도 변경으로 화면 밖에 남으면 가장 가까운 모니터 안으로 이동
@@ -3905,6 +4152,7 @@ class DDayForm : Form {
     // ── 마우스: 드래그 이동 / 우하단 배율 조절 ────────────
     // 가장자리 8px, 모서리는 넉넉하게 잡힌다
     int EdgeAt(Point p) {
+        if (maximized) return 0;
         int W = ClientSize.Width, H = ClientSize.Height, e = 0;
         int m = Ui.Px(8);
         int corner = Math.Max(S(24), 20);
@@ -3932,13 +4180,24 @@ class DDayForm : Form {
         }
     }
 
+    void ToggleMaximize() {
+        settling = false;
+        if (!maximized) restoreAt = Location;
+        maximized = !maximized;
+        Arrange();
+        if (!maximized) EnsureOnScreen();
+    }
+
     void BeginMove() {
+        if (maximized) return;
         Native.BeginMove(this);
         SavePos();   // 드래그 종료 후 1회만 저장 (기존: 이동 중 매 픽셀마다 파일 쓰기)
     }
 
+    // 앱 이름을 두 번 누르면 최대화하거나 되돌린다 (Windows 제목 표시줄과 같음)
     void ChildMouseDown(object s, MouseEventArgs e) {
-        if (e.Button == MouseButtons.Left) BeginMove();
+        if (e.Button != MouseButtons.Left) return;
+        if (e.Clicks == 2 && s == titleLbl) ToggleMaximize(); else BeginMove();
     }
 
     void ChildMouseUp(object s, MouseEventArgs e) {
@@ -3958,6 +4217,7 @@ class DDayForm : Form {
         if (e.Button != MouseButtons.Left) return;
         int edge = EdgeAt(e.Location);
         if (edge != 0) {
+            settling     = false;
             resizing     = edge;
             resizeStart  = Cursor.Position;
             resizeBounds = Bounds;
@@ -3981,13 +4241,15 @@ class DDayForm : Form {
         w = Math.Max(w, min.Width); h = Math.Max(h, min.Height);
         // 높이를 정한 적이 없으면 가로만 끌 때 높이는 내용을 따라간다 (카드가 커져도 아래가 잘리지 않게)
         bool autoH = custom.Height == 0 && (resizing & (EDGE_T | EDGE_B)) == 0;
-        custom = new Size((int)Math.Round(w / Ui.Dpi), autoH ? 0 : (int)Math.Round(h / Ui.Dpi));   // 화면 배율과 상관없는 크기로 기억
+        var size = new Size((int)Math.Round(w / Ui.Dpi), autoH ? 0 : (int)Math.Round(h / Ui.Dpi));   // 화면 배율과 상관없는 크기로 기억
+        if (size == custom) return;
+        custom = size;
+        Animator.CatchUp();
         Arrange();
-        Location = new Point((resizing & EDGE_L) != 0 ? b.Right  - Width  : b.X,
-                             (resizing & EDGE_T) != 0 ? b.Bottom - Height : b.Y);
     }
 
     void AutoSizeWindow() {
+        if (maximized) ToggleMaximize();
         custom = Size.Empty;
         SaveSettings();
         Build();
@@ -3996,10 +4258,26 @@ class DDayForm : Form {
 
     void OnFormMouseUp(object s, MouseEventArgs e) {
         if (e.Button == MouseButtons.Right) { ShowMainMenu(this, e.Location, null); return; }
+        EndResize();
+    }
+
+    void EndResize() {
         if (resizing == 0) return;
         resizing = 0;
         Capture  = false;
         Cursor   = Cursors.Default;
+        board.EndLive();
+        if (custom.Height == 0 && Animator.Enabled) {
+            settle.Jump(board.Height - S(CardBoard.BLEED) * 2);
+            settling = true;
+            Animator.Run(this, "settle", delegate(float dt) {
+                if (!settling || resizing != 0) return false;
+                settling = settle.Step(dt);
+                Arrange();
+                return settling;
+            });
+            Arrange();       // 목표 높이를 정하고 사진을 제대로 다시 그린다
+        } else Arrange();
         SaveSettings();
         SavePos();
         EnsureOnScreen();
@@ -4014,8 +4292,10 @@ class DDayForm : Form {
 
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);
-        Ui.Grip(e.Graphics, ClientSize, Fit * Ui.Dpi, look.Faint);
+        DrawGrip(e.Graphics, ClientSize);
     }
+
+    void DrawGrip(Graphics g, Size size) { if (!maximized) Ui.Grip(g, size, Fit * Ui.Dpi, look.Faint); }
 
     // ── 하위 창 ───────────────────────────────────────────
     void OpenSettings() {
@@ -4194,7 +4474,7 @@ class DDayForm : Form {
     }
 
     void BuildTray() {
-        closeTool.Hint = closeToTray ? "닫기 (백그라운드에서 계속 실행)" : "종료";
+        caption.CloseHint = closeToTray ? "닫기 (백그라운드에서 계속 실행)" : "닫기 (완전 종료)";
         if (trayLook != look) {
             trayLook = look;
             if (tray.ContextMenuStrip != null) tray.ContextMenuStrip.Dispose();
@@ -4289,7 +4569,7 @@ class DDayForm : Form {
         ResumeLayout(false);
     }
 
-    const int TITLE_H = 54;       // 맨 위 앱 이름이 차지하는 높이
+    const int TITLE_H = 68;       // 맨 위 Caption buttons와 앱 이름이 차지하는 높이
     int ButtonsWidth { get { return S(33) * toolbar.Items.Count; } }
 
     Size MinSize() {
@@ -4301,28 +4581,47 @@ class DDayForm : Form {
         SuspendLayout();
         var wa = IsHandleCreated ? Screen.FromControl(this).WorkingArea : Screen.PrimaryScreen.WorkingArea;
         Size min = MinSize();
-        int PX   = S(18), bar = S(16 + TITLE_H), top = S(62 + TITLE_H), foot = S(46);
-        int CW   = custom.IsEmpty ? autoWidth
-                 : Math.Max(min.Width, Math.Min(Ui.Px(custom.Width), wa.Width)) - PX * 2;
+        int PX  = S(18), bar = S(16 + TITLE_H), top = S(62 + TITLE_H), foot = S(46);
+        int CW  = maximized ? wa.Width - PX * 2 : custom.IsEmpty ? autoWidth
+                : Math.Max(min.Width, Math.Min(Ui.Px(custom.Width), wa.Width)) - PX * 2;
+        int bleed = S(CardBoard.BLEED), boardW = CW + bleed + S(CardBoard.GUTTER);   // 카드가 커지거나 떠오를 자리만큼 넓게
 
-        int x = PX + CW - ButtonsWidth;
-        titleLbl.SetBounds(PX + S(3), S(16), CW - S(3), S(50));
-        toolbar.SetBounds(x + S(7), bar, ButtonsWidth, S(33));       // 마지막 버튼 그림이 카드 끝과 맞게
-        chip.Height = S(33);         // 너비 계산이 높이를 쓰므로 먼저 정한다
-        chip.SetBounds(PX + S(4), bar, chip.FitWidth(x - PX - S(6)), chip.Height);
-
-        // 카드가 커지거나 떠오를 자리만큼 넓게 잡는다
-        int bleed = S(CardBoard.BLEED);
-        board.SetBounds(PX - bleed, top - bleed, CW + bleed + S(CardBoard.GUTTER), board.Height);
-        board.Relayout();
+        board.Relayout(boardW, resizing != 0);
         int bodyH;
-        if (custom.Height > 0)
+        if (maximized)
+            bodyH = wa.Height - top - foot;
+        else if (custom.Height > 0)
             bodyH = Math.Max(min.Height, Math.Min(Ui.Px(custom.Height), wa.Height)) - top - foot;
+        else if (resizing != 0)       // 가로만 끄는 동안 높이가 널뛰지 않게 두고, 놓으면 내용에 맞춘다
+            bodyH = Math.Max(min.Height, resizeBounds.Height) - top - foot;
         else if (empty)
             bodyH = S(90);
         else
             bodyH = Math.Min(board.ContentHeight, Math.Max(S(120), Math.Min(board.PreferredMaxHeight, wa.Height - S(120 + TITLE_H)))) - bleed * 2;
-        board.Height = bodyH + bleed * 2;
+
+        if (settling) { settle.Target = bodyH; bodyH = (int)Math.Round(settle.X); }
+
+        // 끄는 중이면 반대쪽 가장자리를 제자리에 둔다
+        int   W  = CW + PX * 2, H = top + bodyH + foot;
+        Point at = maximized ? wa.Location : caption.Maximized ? restoreAt : Location;
+        if (resizing != 0) {
+            Rectangle b = resizeBounds;
+            at = new Point((resizing & EDGE_L) != 0 ? b.Right - W : b.X, (resizing & EDGE_T) != 0 ? b.Bottom - H : b.Y);
+        }
+
+        // 컨트롤을 먼저 옮겨 새 화면을 그려 둔 다음, 창 위치와 크기를 한 번에 바꾼다
+        bool whole = frame.Usable;
+        WindowFrame.Moving = whole;
+        int capW = S(CaptionButtons.CELL * 3), x = PX + CW - ButtonsWidth;
+        caption.Maximized = maximized;
+        caption.Scale1    = Fit * Ui.Dpi;
+        caption.SetBounds(W - capW, 0, capW, S(CaptionButtons.TALL));
+        titleLbl.SetBounds(PX + S(3), S(30), CW - S(3), S(50));
+        toolbar.SetBounds(x + S(7), bar, ButtonsWidth, S(33));       // 마지막 버튼 그림이 카드 끝과 맞게
+        chip.Height = S(33);         // 너비 계산이 높이를 쓰므로 먼저 정한다
+        chip.SetBounds(PX + S(4), bar, chip.FitWidth(x - PX - S(6)), chip.Height);
+
+        board.SetBounds(PX - bleed, top - bleed, boardW, bodyH + bleed * 2);
         board.ScrollTo(board.Scroll);   // 일정이 줄거나 창이 커졌을 때 범위 안으로
         emptyLbl.SetBounds(PX, top, CW, bodyH);
 
@@ -4331,11 +4630,15 @@ class DDayForm : Form {
         creditLbl.SetBounds(clockLbl.Right, fy, Math.Max(0, PX + CW - S(6) - clockLbl.Right), S(20));
         creditLbl.Visible = creditLbl.Width >= Ui.Measure(creditLbl.Text, creditLbl.Px, FontStyle.Regular);
 
-        ClientSize = new Size(CW + PX * 2, top + bodyH + foot);
-        Native.RoundCorners(this, S(22));
+        WindowFrame.Moving = false;
+        if (whole) frame.Render(new Size(W, H), delegate(Graphics g) { DrawGrip(g, new Size(W, H)); });
+        SetBounds(at.X, at.Y, W, H);
+        Native.RoundCorners(this, Corner);
         ResumeLayout(false);
-        Invalidate();   // 그립 다시 그리기
+        if (whole) frame.Present(); else Native.RedrawNow(this);
+        if (resizing == 0 && !settling) frame.Release();      // 화면만 한 메모리라 다 쓰면 돌려준다
     }
 
-    protected override void OnShown(EventArgs e) { base.OnShown(e); Native.RoundCorners(this, S(22)); }
+    int Corner { get { return maximized ? 0 : S(22); } }
+    protected override void OnShown(EventArgs e) { base.OnShown(e); Native.RoundCorners(this, Corner); }
 }
