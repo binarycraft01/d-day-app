@@ -25,10 +25,14 @@ if exist "%~dp0D-Day_Desk.exe" (
     pause & exit /b 1
 )
 
+rem Embed the changelog so the app can show it (Settings, About)
+set RES=
+if exist "%~dp0CHANGELOG.md" set RES=/resource:"%~dp0CHANGELOG.md",CHANGELOG.md
+
 "%CSC%" /target:winexe /out:"%~dp0D-Day_Desk.exe" ^
     /reference:System.Windows.Forms.dll ^
     /reference:System.Drawing.dll ^
-    /win32icon:"%~dp0icon.ico" ^
+    /win32icon:"%~dp0icon.ico" %RES% ^
     "%~dp0D-Day_Desk.cs"
 
 if exist "%~dp0D-Day_Desk.exe" (

@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("8.8.0.0")]
+[assembly: AssemblyVersion("8.9.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 // 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
@@ -2279,6 +2279,7 @@ class ScrollPane : UiControl {
             return go;
         });
     }
+    public void ScrollBy(float d) { ScrollTo(pos.Target + d); }
     // 내용을 새로 채운 뒤 맨 위에서 살짝 올라오게 한다
     public void SlideIn() { pos.Jump(0); pos.X = -Ui.Px(18); ScrollTo(0); }
 
@@ -2875,7 +2876,8 @@ class PopupForm : Form {
         if (e.KeyCode == Keys.Enter) {
             e.Handled = e.SuppressKeyPress = true;
             var focused = ActiveControl as ActionControl;
-            if (focused != null) focused.Press(); else Accept();
+            // 값을 고르는 컨트롤은 Space와 방향키로 바꾼다. Enter로도 바뀌면 저장하려다 설정이 달라진다
+            if (focused == null || focused is ChoiceControl || focused is ToggleSwitch || focused is Slider) Accept(); else focused.Press();
         }
         base.OnKeyDown(e);
     }
@@ -3669,21 +3671,19 @@ class SettingsForm : PopupForm {
         bandY = (int)y;
         y += 10 + 16;
 
-        AddHead("버전 정보", ref y);
+        AddHead("앱 정보", ref y);
+        AddText(AppInfo.PURPOSE, 13, FontStyle.Regular, Tone.Main, PX, y, w, 24);
+        y += 26;
         AddInfo("앱 이름",  AppInfo.NAME,         ref y);
         AddInfo("버전",     AppInfo.VERSION,      ref y);
         AddInfo("업데이트", AppInfo.RELEASE_DATE, ref y);
+        AddInfo("제작",     AppInfo.COPYRIGHT,    ref y);
+        AddInfo("개발",     AppInfo.BUILT_WITH,   ref y);
         y += 12;
-        AddHead("제작자 정보", ref y);
-        AddText(AppInfo.PURPOSE, 13, FontStyle.Regular, Tone.Main, PX, y, w, 24);
-        y += 26;
-        AddInfo("제작", AppInfo.COPYRIGHT,  ref y);
-        AddInfo("개발", AppInfo.BUILT_WITH, ref y);
-        AddText("소스 코드", 13, FontStyle.Regular, Tone.Sub, PX, y, 80, 24);
-        var repo = new TextLabel { Text=AppInfo.REPO_LABEL, Px=13, Tone=Tone.Accent, Cursor=Cursors.Hand };
-        repo.Click += delegate { try { System.Diagnostics.Process.Start(AppInfo.REPO_URL); } catch {} };
-        Put(repo, PX + 80, y, w - 80, 24);
-        y += 24 + 18;
+        AddButton("앱 정보와 개발 기록", false, PX, y, w, delegate {
+            using (var f = new AboutForm(this.look)) { Native.CenterOnScreenOf(f, this); f.ShowDialog(this); }
+        });
+        y += CTA_H + 8;
 
         apply = delegate {
             parent.OnTaskbar = bar.On;
@@ -3720,6 +3720,167 @@ class SettingsForm : PopupForm {
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);
         using (var br = new SolidBrush(look.Bg)) e.Graphics.FillRectangle(br, 0, Ui.Px(bandY), Width, Ui.Px(10));
+    }
+}
+
+// ── 앱 정보와 개발 기록 창 (About dialog) ────────────────────
+class AboutForm : PopupForm {
+    const int TOP = 124, LIST_H = 500;
+
+    // 제목, 날짜, 여러 줄 글이나 항목으로 된 한 덩어리. 너비에 맞춰 줄을 바꾸고 높이는 내용이 정한다
+    class Section : UiControl {
+        class Line { public string Text; public float X, Y; public bool First, Last; }
+        const float PX_TEXT = 13.5f, LINE_H = 21;
+        readonly string title, note;
+        readonly bool bullets;                  // 항목마다 앞에 점을 찍는다
+        readonly List<Line> lines = new List<Line>();
+        public string Link;                     // 누르면 열 주소. 마지막 글을 강조색으로 그린다
+
+        public Section(string title, string note, string[] texts, bool bullets, int width) {
+            this.title = title; this.note = note; this.bullets = bullets;
+            float x = bullets ? Ui.Px(14) : 0, y = Ui.Px(29);
+            for (int i = 0; i < texts.Length; i++) {
+                bool first = true;
+                foreach (string part in Break(texts[i], width - x)) {
+                    lines.Add(new Line { Text=part, X=x, Y=y, First=first, Last=i == texts.Length - 1 });
+                    first = false;
+                    y += Ui.Px(LINE_H);
+                }
+                y += Ui.Px(4);
+            }
+            Size = new Size(width, (int)y + Ui.Px(20));
+        }
+
+        // 낱말 사이에서 줄을 바꾼다 (Word wrap). 한 줄보다 긴 낱말만 중간에서 자른다
+        static List<string> Break(string text, float width) {
+            var all = new List<string>();
+            string line = "";
+            foreach (string word in text.Split(' ')) {
+                string next = line.Length == 0 ? word : line + " " + word;
+                if (Fits(next, width)) { line = next; continue; }
+                if (line.Length > 0) all.Add(line);
+                line = word;
+                while (line.Length > 1 && !Fits(line, width)) {
+                    int n = line.Length - 1;
+                    while (n > 1 && !Fits(line.Substring(0, n), width)) n--;
+                    all.Add(line.Substring(0, n));
+                    line = line.Substring(n);
+                }
+            }
+            all.Add(line);
+            return all;
+        }
+        static bool Fits(string s, float width) { return Ui.Measure(s, PX_TEXT, FontStyle.Regular) <= width - 2; }
+
+        bool OnLink(Point p) {
+            return Link != null && lines.Exists(delegate(Line l) { return l.Last && p.Y >= l.Y && p.Y < l.Y + Ui.Px(LINE_H) && p.X < l.X + Ui.Measure(l.Text, PX_TEXT, FontStyle.Regular); });
+        }
+        protected override void OnMouseMove(MouseEventArgs e) { Cursor = OnLink(e.Location) ? Cursors.Hand : Cursors.Default; base.OnMouseMove(e); }
+        protected override void OnMouseClick(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left && OnLink(e.Location)) try { System.Diagnostics.Process.Start(Link); } catch {}
+            base.OnMouseClick(e);
+        }
+
+        protected override void Draw(Graphics g) {
+            float w = Ui.Measure(title, 15, FontStyle.Bold) + Ui.Px(8);
+            Ui.Text(g, title, 15, FontStyle.Bold, Look.Tx, new RectangleF(0, 0, Width, Ui.Px(24)), StringAlignment.Near, false);
+            Ui.Text(g, note, 12.5f, FontStyle.Regular, Look.Sub, new RectangleF(w, 0, Width - w, Ui.Px(25)), StringAlignment.Near, true);
+            foreach (Line l in lines) {
+                if (bullets && l.First) Ui.Plate(g, new RectangleF(Ui.Px(2), l.Y + Ui.Px(LINE_H) / 2f - Ui.Px(2), Ui.Px(4), Ui.Px(4)), Ui.Px(2), Look.Faint);
+                Ui.Text(g, l.Text, PX_TEXT, FontStyle.Regular, Link != null && l.Last ? Look.Ac : Look.Tx,
+                        new RectangleF(l.X, l.Y, Width - l.X, Ui.Px(LINE_H)), StringAlignment.Near, false);
+            }
+        }
+    }
+
+    readonly ScrollPane list;
+
+    public AboutForm(Look look) : base("앱 정보와 개발 기록", 460, look) {
+        float w = FW - PX * 2;
+        var tab = Put(new SegmentedControl(new string[] { "앱 정보", "개발 기록" }, 0), PX, 72, w, 38);
+        list = Put(new ScrollPane(), PX, TOP, w + 12, LIST_H);
+        tab.Changed += delegate { Fill(tab.Selected == 1); };
+        AddButton("확인", true, PX, TOP + LIST_H + 14, w, delegate { Close(); });
+        SetHeight(TOP + LIST_H + 14 + CTA_H + PX);
+        Fill(false);
+    }
+
+    void Fill(bool history) {
+        list.Clear();
+        if (history) foreach (var r in DevLog.Load()) Add(r.Title, r.Date, true, r.Items.ToArray());
+        else {
+            Add("만든 사람", "", false, AppInfo.AUTHOR, AppInfo.COPYRIGHT);
+            Add("만든 이유", "", false, AppInfo.REASON, AppInfo.PURPOSE);
+            Add("만든 툴", "지금 버전", true,
+                "Claude: 대화하면서 함께 개발",
+                "C# 5, Windows Forms: 프로그래밍 언어와 화면을 만드는 도구 (UI framework)",
+                ".NET Framework 4: Windows에 들어 있는 실행 환경 (Runtime)과 컴파일러 csc.exe",
+                "GitHub: 소스 코드와 변경 기록 보관",
+                "외부 라이브러리 (Library)는 쓰지 않음");
+            Add("만든 툴", "2024년 첫 버전", true, "Electron, Node.js", "HTML, CSS, JavaScript", "Perplexity의 도움을 받음");
+            Add("앱", "", false, AppInfo.NAME + " " + AppInfo.VERSION + " (" + AppInfo.RELEASE_DATE + ")", "MIT License");
+            Add("소스 코드", "", false, AppInfo.REPO_LABEL).Link = AppInfo.REPO_URL;
+        }
+        int y = 0;
+        foreach (Control c in list.Inner.Controls) { c.Top = y; y += c.Height; }
+        list.SetContentHeight(y);
+        list.SlideIn();
+    }
+
+    Section Add(string title, string note, bool bullets, params string[] lines) {
+        var s = new Section(title, note, lines, bullets, Ui.Px(FW - PX * 2 - 6)) { Look=look };
+        list.Inner.Controls.Add(s);
+        return s;
+    }
+
+    protected override void Accept() { Close(); }
+
+    // 방향키는 포커스를 옮기는 데 먼저 쓰이므로 그 앞에서 받는다
+    protected override bool ProcessCmdKey(ref Message msg, Keys key) {
+        int page = list.Height - Ui.Px(40), line = Ui.Px(60);
+        switch (key) {
+            case Keys.PageDown: list.ScrollBy(page);           return true;
+            case Keys.PageUp:   list.ScrollBy(-page);          return true;
+            case Keys.Down:     list.ScrollBy(line);           return true;
+            case Keys.Up:       list.ScrollBy(-line);          return true;
+            case Keys.Home:     list.ScrollTo(0);              return true;
+            case Keys.End:      list.ScrollTo(int.MaxValue);   return true;
+        }
+        return base.ProcessCmdKey(ref msg, key);
+    }
+}
+
+// ── 개발 기록 ────────────────────────────────────────────────
+// 실행 파일 안에 넣어 둔 CHANGELOG.md를 읽는다 (Embedded resource). 기록을 한 곳에만 적기 위해서다
+class DevLog {
+    public string Title, Date = "";
+    public readonly List<string> Items = new List<string>();
+
+    public static List<DevLog> Load() {
+        using (var s = typeof(DevLog).Assembly.GetManifestResourceStream("CHANGELOG.md")) {
+            if (s != null) using (var r = new StreamReader(s, Encoding.UTF8)) return Parse(r.ReadToEnd());
+        }
+        var none = new DevLog { Title="기록을 찾지 못했어요" };
+        none.Items.Add("CHANGELOG.md 없이 만든 실행 파일이에요. " + AppInfo.REPO_LABEL + " 에서 볼 수 있어요");
+        return new List<DevLog> { none };
+    }
+
+    // "## 제목 (날짜)" 아래에 "- 항목"이 이어지는 형식
+    public static List<DevLog> Parse(string text) {
+        var all = new List<DevLog>();
+        foreach (string raw in text.Split('\n')) {
+            string line = raw.Trim().Replace("`", "");
+            if (line.StartsWith("## ")) {
+                var log = new DevLog { Title=line.Substring(3) };
+                int at = log.Title.LastIndexOf(" (");
+                if (at > 0 && log.Title.EndsWith(")")) {
+                    log.Date  = log.Title.Substring(at + 2, log.Title.Length - at - 3);
+                    log.Title = log.Title.Substring(0, at);
+                }
+                all.Add(log);
+            } else if (line.StartsWith("- ") && all.Count > 0) all[all.Count - 1].Items.Add(line.Substring(2));
+        }
+        return all;
     }
 }
 
@@ -3770,9 +3931,11 @@ class SingleInstance : IDisposable {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v8.8";
+    public const string VERSION      = "v8.9";
     public const string RELEASE_DATE = "2026.12.24";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
+    public const string AUTHOR       = "김민수 (GitHub binarycraft01)";
+    public const string REASON       = "컴퓨터를 켜면 중요한 일정들 D-day가 나왔으면 좋겠어서 이런거 지원하는 프로그램(유료라도 살 의향이 있었건만...)을 찾았으나 없어서 그냥 만들었음.";
     public const string COPYRIGHT    = "© 2026 김민수";
     public const string BUILT_WITH   = "Built with Claude";
     public const string REPO_URL     = "https://github.com/binarycraft01/d-day-app";
@@ -3889,7 +4052,7 @@ class DDayForm : Form {
 
     // 창 크기 조절
     const int EDGE_L = 1, EDGE_R = 2, EDGE_T = 4, EDGE_B = 8;
-    Size      custom = Size.Empty;    // 직접 정한 창 크기 (Empty = 내용에 맞춤, 높이만 0 = 높이는 내용에 맞춤)
+    Size      custom = Size.Empty;    // 직접 정한 창 크기 (Empty = 내용에 맞춤, 높이만 0 = 높이는 내용에 맞춤). 파일에는 화면 배율로 나눠 저장한다
     int       resizing;               // 끌고 있는 가장자리 (EDGE_ 조합, 0 = 아님)
     Point     resizeStart;
     Rectangle resizeBounds;
@@ -4118,7 +4281,7 @@ class DDayForm : Form {
                         string[] p = l.Substring(5).Split('x');
                         int w, h;
                         if (p.Length == 2 && int.TryParse(p[0], out w) && int.TryParse(p[1], out h) && w > 0 && h >= 0)
-                            custom = new Size(w, h);
+                            custom = new Size(Ui.Px(Math.Min(w, 20000)), Ui.Px(Math.Min(h, 20000)));
                     }
                     if (l.StartsWith("pickersize=")) {     // 일정 추가 창의 크기
                         string[] p = l.Substring(11).Split('x');
@@ -4161,7 +4324,7 @@ class DDayForm : Form {
                 "mode="    + colorMode.ToString().ToLower() + "\r\n" +
                 "scale="   + (int)Math.Round(scale * 100) + "\r\n" +
                 "view="    + view.ToString().ToLower() + "\r\n" +
-                "size="    + (custom.IsEmpty ? "auto" : custom.Width + "x" + custom.Height) + "\r\n" +
+                "size="    + (custom.IsEmpty ? "auto" : Math.Round(custom.Width / Ui.Dpi) + "x" + Math.Round(custom.Height / Ui.Dpi)) + "\r\n" +
                 "pickersize=" + (TemplateForm.Custom.IsEmpty ? "auto" : TemplateForm.Custom.Width + "x" + TemplateForm.Custom.Height) + "\r\n" +
                 "group="   + groupFilter + "\r\n" +
                 "groups="  + string.Join("|", groups.ToArray()) + "\r\n" +
@@ -4250,7 +4413,7 @@ class DDayForm : Form {
         try { File.WriteAllText(posFile, p.X + "," + p.Y); } catch {}
     }
 
-    // 모니터 분리·해상도 변경으로 화면 밖에 남으면 가장 가까운 모니터 안으로 이동
+    // 모니터 분리나 해상도 변경으로 화면 밖에 남으면 가장 가까운 모니터 안으로 이동
     void EnsureOnScreen() {
         if (IsDisposed || WindowState == FormWindowState.Minimized || IsReachable(Bounds)) return;
         var wa = Screen.FromRectangle(Bounds).WorkingArea;
@@ -4348,7 +4511,7 @@ class DDayForm : Form {
         int w = b.Width  + ((resizing & EDGE_R) != 0 ? dx : (resizing & EDGE_L) != 0 ? -dx : 0);
         int h = b.Height + ((resizing & EDGE_B) != 0 ? dy : (resizing & EDGE_T) != 0 ? -dy : 0);
         w = Math.Max(w, min.Width); h = Math.Max(h, min.Height);
-        var size = new Size((int)Math.Round(w / Ui.Dpi), (int)Math.Round(h / Ui.Dpi));   // 화면 배율과 상관없는 크기로 기억
+        var size = new Size(w, h);
         if (size == custom) return;
         custom = size;
         Animator.CatchUp();
@@ -4683,10 +4846,10 @@ class DDayForm : Form {
         Size min = MinSize();
         int PX  = S(18), bar = S(16 + TITLE_H), top = S(62 + TITLE_H), foot = S(46);
         int CW  = maximized ? wa.Width - PX * 2 : custom.IsEmpty ? autoWidth
-                : Math.Max(min.Width, Math.Min(Ui.Px(custom.Width), wa.Width)) - PX * 2;
+                : Math.Max(min.Width, Math.Min(custom.Width, wa.Width)) - PX * 2;
         int bleed = S(CardBoard.BLEED), boardW = CW + bleed + S(CardBoard.GUTTER);   // 카드가 커지거나 떠오를 자리만큼 넓게
 
-        int bodyH = maximized ? wa.Height : custom.Height > 0 ? Math.Max(min.Height, Math.Min(Ui.Px(custom.Height), wa.Height)) : 0;
+        int bodyH = maximized ? wa.Height : custom.Height > 0 ? Math.Max(min.Height, Math.Min(custom.Height, wa.Height)) : 0;
         if (bodyH > 0) bodyH -= top + foot;            // 0 = 내용에 맞춤
         int fit = board.Relayout(boardW, bodyH, wa.Height - top - foot - S(40), resizing != 0);
         if (bodyH == 0) bodyH = empty ? S(90) : fit;
