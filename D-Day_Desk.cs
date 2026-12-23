@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("8.5.0.0")]
+[assembly: AssemblyVersion("8.6.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 // 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
@@ -3474,7 +3474,7 @@ class SingleInstance : IDisposable {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v8.5";
+    public const string VERSION      = "v8.6";
     public const string RELEASE_DATE = "2026.12.24";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string COPYRIGHT    = "© 2026 김민수";
@@ -3581,7 +3581,7 @@ class DDayForm : Form {
 
     // 창 크기 조절
     const int EDGE_L = 1, EDGE_R = 2, EDGE_T = 4, EDGE_B = 8;
-    Size      custom = Size.Empty;    // 직접 정한 창 크기 (Empty = 내용에 맞춤)
+    Size      custom = Size.Empty;    // 직접 정한 창 크기 (Empty = 내용에 맞춤, 높이만 0 = 높이는 내용에 맞춤)
     int       resizing;               // 끌고 있는 가장자리 (EDGE_ 조합, 0 = 아님)
     Point     resizeStart;
     Rectangle resizeBounds;
@@ -3762,7 +3762,7 @@ class DDayForm : Form {
                     if (l.StartsWith("size=")) {
                         string[] p = l.Substring(5).Split('x');
                         int w, h;
-                        if (p.Length == 2 && int.TryParse(p[0], out w) && int.TryParse(p[1], out h) && w > 0 && h > 0)
+                        if (p.Length == 2 && int.TryParse(p[0], out w) && int.TryParse(p[1], out h) && w > 0 && h >= 0)
                             custom = new Size(w, h);
                     }
                     if (l.StartsWith("pickersize=")) {     // 일정 추가 창의 크기
@@ -3979,7 +3979,9 @@ class DDayForm : Form {
         int w = b.Width  + ((resizing & EDGE_R) != 0 ? dx : (resizing & EDGE_L) != 0 ? -dx : 0);
         int h = b.Height + ((resizing & EDGE_B) != 0 ? dy : (resizing & EDGE_T) != 0 ? -dy : 0);
         w = Math.Max(w, min.Width); h = Math.Max(h, min.Height);
-        custom = new Size((int)Math.Round(w / Ui.Dpi), (int)Math.Round(h / Ui.Dpi));   // 화면 배율과 상관없는 크기로 기억
+        // 높이를 정한 적이 없으면 가로만 끌 때 높이는 내용을 따라간다 (카드가 커져도 아래가 잘리지 않게)
+        bool autoH = custom.Height == 0 && (resizing & (EDGE_T | EDGE_B)) == 0;
+        custom = new Size((int)Math.Round(w / Ui.Dpi), autoH ? 0 : (int)Math.Round(h / Ui.Dpi));   // 화면 배율과 상관없는 크기로 기억
         Arrange();
         Location = new Point((resizing & EDGE_L) != 0 ? b.Right  - Width  : b.X,
                              (resizing & EDGE_T) != 0 ? b.Bottom - Height : b.Y);
@@ -4314,7 +4316,7 @@ class DDayForm : Form {
         board.SetBounds(PX - bleed, top - bleed, CW + bleed + S(CardBoard.GUTTER), board.Height);
         board.Relayout();
         int bodyH;
-        if (!custom.IsEmpty)
+        if (custom.Height > 0)
             bodyH = Math.Max(min.Height, Math.Min(Ui.Px(custom.Height), wa.Height)) - top - foot;
         else if (empty)
             bodyH = S(90);
