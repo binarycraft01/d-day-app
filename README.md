@@ -10,7 +10,7 @@ PC 바탕화면에 중요한 디데이를 표시하는 앱.
 ## 주요 기능
 - 일정을 카드로 표시, 보기 방식 5종 (기본, 작게, 중간, 크게, 목록)
 - 그룹별로 골라 보기, 그룹마다 일정 개수 표시
-- 키워드(커플, 생일, 시험, 다이어트 등)를 골라 일정 추가
+- 분류 11개, 키워드 120개(커플, 생일, 시험, 다이어트 등)에서 골라 일정 추가
 - 세는 방법 5종: 디데이, 날짜수, 개월수, 만 나이, 생일
 - 반복 (매주, 매월, 매년), 음력 날짜 자동 변환
 - 카드마다 아이콘, 배경 색, 배경 사진 지정
@@ -69,7 +69,7 @@ PC 바탕화면에 중요한 디데이를 표시하는 앱.
 | `repeat:` | weekly / monthly / yearly |
 | `lunar` | 음력 날짜 (평달 기준, 약 2050년까지) |
 | `group:` | 그룹 이름 |
-| `icon:` | calendar, heart, cake, star, exam, baby, paw, plane, scale, home, school, health, ring, work |
+| `icon:` | calendar, heart, cake, star, exam, baby, paw, plane, scale, home, school, health, ring, work, mic, medal, moon, gift, coin, car |
 | `img:` | `images` 폴더 안 사진 파일 이름 |
 | `alarm:` | 며칠 전에 알릴지, 쉼표로 여러 개 (0 = 당일) |
 

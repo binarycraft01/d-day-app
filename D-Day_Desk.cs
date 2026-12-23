@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("8.2.0.0")]
+[assembly: AssemblyVersion("8.3.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 // 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
@@ -185,6 +185,17 @@ static class Ui {
                                           : System.Drawing.Text.TextRenderingHint.AntiAlias;
         using (var br = new SolidBrush(c))
         using (var sf = MakeFormat(a, StringTrimming.EllipsisCharacter)) g.DrawString(s, f, br, r, sf);
+    }
+
+    // 창 오른쪽 아래의 크기 조절 표시 (Resize grip)
+    public static void Grip(Graphics g, Size size, float k, Color c) {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        int d = Math.Max(2, (int)Math.Round(2 * k));
+        int[] ox = { 7, 12, 7, 17, 12, 7 };
+        int[] oy = { 7, 7, 12, 7, 12, 17 };
+        using (var br = new SolidBrush(c))
+            for (int i = 0; i < ox.Length; i++)
+                g.FillEllipse(br, size.Width - ox[i] * k - d / 2f, size.Height - oy[i] * k - d / 2f, d, d);
     }
 
     // ── 색 ────────────────────────────────────────────────
@@ -784,7 +795,11 @@ class EventTemplate {
         Name = name; Icon = icon; Mode = mode; DateLabel = dateLabel; Category = category;
     }
     EventTemplate Rep(RepeatRule r)       { Repeat = r; return this; }
+    EventTemplate On(int m, int d)        { M = m; D = d; return Rep(RepeatRule.Yearly); }   // 해마다 같은 양력 날짜
     EventTemplate Lun(int m, int d)       { Lunar = true; M = m; D = d; return this; }
+
+    // 분류는 쉼표로 여러 개를 적는다 (음력 생일 = 음력, 가족)
+    public bool In(string category) { return Array.IndexOf(Category.Split(','), category) >= 0; }
 
     public DEvent Create(DateTime today) {
         var ev = new DEvent { Name=Name, Icon=Icon, Mode=Mode, Repeat=Repeat, Lunar=Lunar };
@@ -808,26 +823,122 @@ class EventTemplate {
         Custom
     };
 
-    public static readonly string[] Categories = { "전체", "커플", "가족", "학생", "직장", "건강", "음력" };
+    public static readonly string[] Categories = { "전체", "커플", "학생", "아이돌", "음력", "건강", "가족", "직장", "군대", "명절", "취미", "생활" };
 
+    // 이름 가나다순. 새로 넣을 때도 이 순서를 지킨다
     public static readonly EventTemplate[] More = new EventTemplate[] {
-        new EventTemplate("가족 모임",   "home",     CountMode.DDay,     "모이는 날",   "가족"),
-        new EventTemplate("개학",        "school",   CountMode.DDay,     "개학일",      "학생"),
-        new EventTemplate("건강검진",    "health",   CountMode.DDay,     "검진일",      "건강"),
-        new EventTemplate("결혼기념일",  "ring",     CountMode.DDay,     "결혼한 날",   "커플").Rep(RepeatRule.Yearly),
-        new EventTemplate("결혼식",      "ring",     CountMode.DDay,     "예식일",      "커플"),
-        new EventTemplate("금연",        "health",   CountMode.Days,     "금연 시작일", "건강"),
-        new EventTemplate("기일",        "calendar", CountMode.DDay,     "음력 날짜",   "음력").Rep(RepeatRule.Yearly).Lun(0, 0),
-        new EventTemplate("만 나이",     "calendar", CountMode.Age,      "태어난 날",   "가족"),
-        new EventTemplate("방학",        "school",   CountMode.DDay,     "방학식",      "학생"),
-        new EventTemplate("설날",        "home",     CountMode.DDay,     "음력 날짜",   "음력").Rep(RepeatRule.Yearly).Lun(1, 1),
-        new EventTemplate("월급날",      "work",     CountMode.DDay,     "월급날",      "직장").Rep(RepeatRule.Monthly),
-        new EventTemplate("음력 생일",   "cake",     CountMode.Birthday, "음력 생일",   "음력").Lun(0, 0),
-        new EventTemplate("이사",        "home",     CountMode.DDay,     "이사일",      "가족"),
-        new EventTemplate("입사일",      "work",     CountMode.Days,     "입사한 날",   "직장"),
-        new EventTemplate("자격증 시험", "exam",     CountMode.DDay,     "시험일",      "학생"),
-        new EventTemplate("추석",        "home",     CountMode.DDay,     "음력 날짜",   "음력").Rep(RepeatRule.Yearly).Lun(8, 15),
-        new EventTemplate("프로젝트 마감","work",    CountMode.DDay,     "마감일",      "직장"),
+        new EventTemplate("100일", "heart", CountMode.DDay, "100일이 되는 날", "커플"),
+        new EventTemplate("가족 모임", "home", CountMode.DDay, "모이는 날", "가족"),
+        new EventTemplate("개학", "school", CountMode.DDay, "개학일", "학생"),
+        new EventTemplate("건강검진", "health", CountMode.DDay, "검진일", "건강"),
+        new EventTemplate("게임 출시", "gift", CountMode.DDay, "출시일", "취미"),
+        new EventTemplate("결혼기념일", "ring", CountMode.DDay, "결혼한 날", "커플,가족").Rep(RepeatRule.Yearly),
+        new EventTemplate("결혼식", "ring", CountMode.DDay, "예식일", "커플"),
+        new EventTemplate("경기 일정", "star", CountMode.DDay, "경기일", "취미"),
+        new EventTemplate("계약 만료", "work", CountMode.DDay, "만료일", "직장,생활"),
+        new EventTemplate("곰신", "medal", CountMode.DDay, "전역일", "커플,군대"),
+        new EventTemplate("공무원 시험", "exam", CountMode.DDay, "시험일", "학생,직장"),
+        new EventTemplate("공부 시작", "exam", CountMode.Days, "시작한 날", "학생"),
+        new EventTemplate("과제 제출", "exam", CountMode.DDay, "마감일", "학생"),
+        new EventTemplate("구독 갱신", "coin", CountMode.DDay, "결제일", "생활").Rep(RepeatRule.Monthly),
+        new EventTemplate("군대 휴가", "plane", CountMode.DDay, "휴가 시작일", "군대"),
+        new EventTemplate("금연", "health", CountMode.Days, "금연 시작일", "건강"),
+        new EventTemplate("금주", "health", CountMode.Days, "금주 시작일", "건강"),
+        new EventTemplate("기말고사", "exam", CountMode.DDay, "시험 시작일", "학생"),
+        new EventTemplate("기일", "moon", CountMode.DDay, "음력 날짜", "음력,가족").Rep(RepeatRule.Yearly).Lun(0, 0),
+        new EventTemplate("단오", "moon", CountMode.DDay, "음력 날짜", "음력,명절").Rep(RepeatRule.Yearly).Lun(5, 5),
+        new EventTemplate("대출 상환", "coin", CountMode.DDay, "상환일", "생활").Rep(RepeatRule.Monthly),
+        new EventTemplate("독립", "home", CountMode.Days, "독립한 날", "생활"),
+        new EventTemplate("돌잔치", "cake", CountMode.DDay, "돌잔치 날", "가족"),
+        new EventTemplate("동호회 모임", "heart", CountMode.DDay, "모이는 날", "취미"),
+        new EventTemplate("마라톤", "health", CountMode.DDay, "대회일", "건강,취미"),
+        new EventTemplate("만 나이", "cake", CountMode.Age, "태어난 날", "가족"),
+        new EventTemplate("면접", "work", CountMode.DDay, "면접일", "직장"),
+        new EventTemplate("면회", "heart", CountMode.DDay, "면회일", "군대"),
+        new EventTemplate("모의고사", "exam", CountMode.DDay, "시험일", "학생"),
+        new EventTemplate("무지개다리", "paw", CountMode.Days, "떠난 날", "가족"),
+        new EventTemplate("바디프로필", "star", CountMode.DDay, "촬영일", "건강"),
+        new EventTemplate("반려동물 생일", "paw", CountMode.Birthday, "태어난 날", "가족"),
+        new EventTemplate("방학", "school", CountMode.DDay, "방학식", "학생"),
+        new EventTemplate("밸런타인데이", "heart", CountMode.DDay, "날짜", "커플,명절").On(2, 14),
+        new EventTemplate("병원 예약", "health", CountMode.DDay, "예약일", "건강"),
+        new EventTemplate("복무 일수", "medal", CountMode.Days, "입대한 날", "군대"),
+        new EventTemplate("부처님오신날", "moon", CountMode.DDay, "음력 날짜", "음력,명절").Rep(RepeatRule.Yearly).Lun(4, 8),
+        new EventTemplate("빼빼로데이", "gift", CountMode.DDay, "날짜", "커플,명절").On(11, 11),
+        new EventTemplate("상견례", "calendar", CountMode.DDay, "상견례 날", "커플,가족"),
+        new EventTemplate("새해", "star", CountMode.DDay, "날짜", "명절").On(1, 1),
+        new EventTemplate("생리 예정일", "calendar", CountMode.DDay, "예정일", "건강").Rep(RepeatRule.Monthly),
+        new EventTemplate("설날", "home", CountMode.DDay, "음력 날짜", "음력,명절").Rep(RepeatRule.Yearly).Lun(1, 1),
+        new EventTemplate("수강 신청", "calendar", CountMode.DDay, "신청일", "학생"),
+        new EventTemplate("수능", "exam", CountMode.DDay, "수능 날", "학생"),
+        new EventTemplate("수술", "health", CountMode.DDay, "수술일", "건강"),
+        new EventTemplate("수학여행", "plane", CountMode.DDay, "출발일", "학생"),
+        new EventTemplate("스승의날", "school", CountMode.DDay, "날짜", "명절,학생").On(5, 15),
+        new EventTemplate("승진", "star", CountMode.DDay, "승진일", "직장"),
+        new EventTemplate("신혼여행", "plane", CountMode.DDay, "출발일", "커플"),
+        new EventTemplate("썸 탄 지", "heart", CountMode.Days, "시작한 날", "커플"),
+        new EventTemplate("아기 100일", "baby", CountMode.DDay, "100일 되는 날", "가족"),
+        new EventTemplate("아이돌 데뷔일", "mic", CountMode.DDay, "데뷔한 날", "아이돌").Rep(RepeatRule.Yearly),
+        new EventTemplate("아이돌 생일", "cake", CountMode.Birthday, "태어난 날", "아이돌"),
+        new EventTemplate("앨범 발매", "gift", CountMode.DDay, "발매일", "아이돌"),
+        new EventTemplate("어린이날", "gift", CountMode.DDay, "날짜", "명절,가족").On(5, 5),
+        new EventTemplate("어버이날", "heart", CountMode.DDay, "날짜", "명절,가족").On(5, 8),
+        new EventTemplate("어학 시험", "exam", CountMode.DDay, "시험일", "학생,직장"),
+        new EventTemplate("여권 만료", "plane", CountMode.DDay, "만료일", "생활"),
+        new EventTemplate("영화 개봉", "star", CountMode.DDay, "개봉일", "취미"),
+        new EventTemplate("예방접종", "health", CountMode.DDay, "접종일", "건강"),
+        new EventTemplate("예비군", "medal", CountMode.DDay, "훈련일", "군대"),
+        new EventTemplate("운동 시작", "scale", CountMode.Days, "시작한 날", "건강"),
+        new EventTemplate("원서 접수", "work", CountMode.DDay, "마감일", "학생"),
+        new EventTemplate("월급날", "coin", CountMode.DDay, "월급날", "직장").Rep(RepeatRule.Monthly),
+        new EventTemplate("음력 생일", "cake", CountMode.Birthday, "음력 생일", "음력,가족").Lun(0, 0),
+        new EventTemplate("이사", "home", CountMode.DDay, "이사일", "생활"),
+        new EventTemplate("임신", "baby", CountMode.Days, "임신 시작일", "가족"),
+        new EventTemplate("입대", "medal", CountMode.DDay, "입대일", "군대"),
+        new EventTemplate("입사일", "work", CountMode.Days, "입사한 날", "직장"),
+        new EventTemplate("입학", "school", CountMode.DDay, "입학식", "학생"),
+        new EventTemplate("자격증 시험", "exam", CountMode.DDay, "시험일", "학생,직장"),
+        new EventTemplate("자동차 검사", "car", CountMode.DDay, "검사일", "생활"),
+        new EventTemplate("자동차 보험", "car", CountMode.DDay, "만기일", "생활").Rep(RepeatRule.Yearly),
+        new EventTemplate("적금 만기", "coin", CountMode.DDay, "만기일", "생활"),
+        new EventTemplate("전세 만기", "home", CountMode.DDay, "만기일", "생활"),
+        new EventTemplate("전역일", "medal", CountMode.DDay, "전역일", "군대"),
+        new EventTemplate("정월대보름", "moon", CountMode.DDay, "음력 날짜", "음력,명절").Rep(RepeatRule.Yearly).Lun(1, 15),
+        new EventTemplate("제사", "moon", CountMode.DDay, "음력 날짜", "음력,가족").Rep(RepeatRule.Yearly).Lun(0, 0),
+        new EventTemplate("졸업", "school", CountMode.DDay, "졸업식", "학생"),
+        new EventTemplate("중간고사", "exam", CountMode.DDay, "시험 시작일", "학생"),
+        new EventTemplate("진급", "medal", CountMode.DDay, "진급일", "군대"),
+        new EventTemplate("차 산 날", "car", CountMode.Days, "출고일", "생활"),
+        new EventTemplate("창업", "work", CountMode.Days, "창업한 날", "직장"),
+        new EventTemplate("첫 데이트", "heart", CountMode.Days, "처음 데이트한 날", "커플"),
+        new EventTemplate("첫 출근", "work", CountMode.DDay, "출근일", "직장"),
+        new EventTemplate("최애 전역일", "medal", CountMode.DDay, "전역일", "아이돌,군대"),
+        new EventTemplate("추석", "moon", CountMode.DDay, "음력 날짜", "음력,명절").Rep(RepeatRule.Yearly).Lun(8, 15),
+        new EventTemplate("축제", "star", CountMode.DDay, "축제일", "학생,취미"),
+        new EventTemplate("출산 예정일", "baby", CountMode.DDay, "예정일", "가족"),
+        new EventTemplate("취미 시작", "star", CountMode.Days, "시작한 날", "취미"),
+        new EventTemplate("치과 예약", "health", CountMode.DDay, "예약일", "건강"),
+        new EventTemplate("칠석", "moon", CountMode.DDay, "음력 날짜", "음력,명절").Rep(RepeatRule.Yearly).Lun(7, 7),
+        new EventTemplate("칠순", "cake", CountMode.DDay, "칠순 날", "가족"),
+        new EventTemplate("카드 결제일", "coin", CountMode.DDay, "결제일", "생활").Rep(RepeatRule.Monthly),
+        new EventTemplate("커플 기념일", "heart", CountMode.DDay, "기념일", "커플").Rep(RepeatRule.Yearly),
+        new EventTemplate("컴백", "mic", CountMode.DDay, "컴백일", "아이돌"),
+        new EventTemplate("콘서트", "mic", CountMode.DDay, "공연일", "아이돌,취미"),
+        new EventTemplate("크리스마스", "gift", CountMode.DDay, "날짜", "명절").On(12, 25),
+        new EventTemplate("택배 도착", "gift", CountMode.DDay, "도착 예정일", "생활"),
+        new EventTemplate("퇴사", "work", CountMode.DDay, "마지막 출근일", "직장"),
+        new EventTemplate("퇴원", "home", CountMode.DDay, "퇴원일", "건강"),
+        new EventTemplate("티켓팅", "calendar", CountMode.DDay, "예매 시작일", "아이돌,취미"),
+        new EventTemplate("팬미팅", "heart", CountMode.DDay, "팬미팅 날", "아이돌"),
+        new EventTemplate("팬사인회", "star", CountMode.DDay, "사인회 날", "아이돌"),
+        new EventTemplate("팬클럽 창단일", "star", CountMode.DDay, "창단한 날", "아이돌").Rep(RepeatRule.Yearly),
+        new EventTemplate("프러포즈", "ring", CountMode.DDay, "프러포즈하는 날", "커플"),
+        new EventTemplate("프로젝트 마감", "work", CountMode.DDay, "마감일", "직장"),
+        new EventTemplate("합격자 발표", "star", CountMode.DDay, "발표일", "학생,직장"),
+        new EventTemplate("핼러윈", "moon", CountMode.DDay, "날짜", "명절").On(10, 31),
+        new EventTemplate("화이트데이", "gift", CountMode.DDay, "날짜", "커플,명절").On(3, 14),
+        new EventTemplate("환갑", "cake", CountMode.DDay, "환갑 날", "가족"),
+        new EventTemplate("휴가", "plane", CountMode.DDay, "휴가 시작일", "직장,취미"),
     };
 }
 
@@ -964,11 +1075,13 @@ static class FirstRun {
 static class Icons {
     public static readonly string[] Keys = {
         "calendar", "heart", "cake", "star", "exam", "baby", "paw", "plane",
-        "scale", "home", "school", "health", "ring", "work"
+        "scale", "home", "school", "health", "ring", "work",
+        "mic", "medal", "moon", "gift", "coin", "car"
     };
     static readonly string[] Labels = {
         "달력", "하트", "케이크", "별", "시험지", "아기", "발자국", "비행기",
-        "체중계", "집", "학교", "건강", "반지", "가방"
+        "체중계", "집", "학교", "건강", "반지", "가방",
+        "마이크", "훈장", "달", "선물", "동전", "자동차"
     };
 
     public static bool IsValid(string key) { return Array.IndexOf(Keys, key) >= 0; }
@@ -1123,6 +1236,54 @@ static class Icons {
                 Box(g, 0xA97452, 3, 9, 26, 19, 3);
                 Box(g, 0x8A5C40, 3, 16, 26, 2.4f, 0.2f);
                 Box(g, 0xF4CF7A, 14, 15, 4, 5, 1);
+                break;
+            case "mic":
+                Line(g, C(0x8A8F9C), 2.2f, 16, 24, 16, 29);
+                Line(g, C(0x8A8F9C), 2.2f, 11, 29, 21, 29);
+                using (var pen = new Pen(C(0x8A8F9C), 2.2f)) g.DrawArc(pen, 7, 8, 18, 16, 0, 180);
+                Box(g, 0x8B6FE8, 11, 2, 10, 18, 5);
+                Box(g, 0xB7A3F5, 13, 7, 6, 1.6f, 0.6f);
+                Box(g, 0xB7A3F5, 13, 11, 6, 1.6f, 0.6f);
+                break;
+            case "medal":
+                Poly(g, 0x4C7A5B, 7, 2, 14, 2, 19, 15, 13, 15);
+                Poly(g, 0x6FA37F, 25, 2, 18, 2, 13, 15, 19, 15);
+                Dot(g, 0xE3B34C, 16, 21, 9, 9);
+                Dot(g, 0xF4CF7A, 16, 21, 6.4f, 6.4f);
+                Dot(g, 0xE3B34C, 16, 21, 2.6f, 2.6f);
+                break;
+            case "moon":
+                using (var gp = new GraphicsPath())
+                using (var br = new SolidBrush(C(0xF2C14E))) {
+                    gp.AddArc(4, 4, 24, 24, 300, -240);
+                    gp.AddArc(11, 5.5f, 17, 21, 100, 160);
+                    gp.CloseFigure();
+                    g.FillPath(br, gp);
+                }
+                Dot(g, 0xF7DC8F, 24, 10, 1.6f, 1.6f);
+                Dot(g, 0xF7DC8F, 21, 17, 1.2f, 1.2f);
+                break;
+            case "gift":
+                Box(g, 0xF0888F, 5, 14, 22, 15, 2);
+                Box(g, 0xF0616D, 3, 9, 26, 6, 1.5f);
+                Box(g, 0xF9D77E, 14, 9, 4, 20, 0.3f);
+                Line(g, C(0xF4CF7A), 2.2f, 16, 9, 10, 3, 8, 7, 16, 9);
+                Line(g, C(0xF4CF7A), 2.2f, 16, 9, 22, 3, 24, 7, 16, 9);
+                break;
+            case "coin":
+                Dot(g, 0xE3A93C, 16, 16, 13, 13);
+                Dot(g, 0xF7CF6B, 16, 16, 10.4f, 10.4f);
+                Line(g, C(0xB9822A), 2f, 10.5f, 12, 13, 21, 16, 13, 19, 21, 21.5f, 12);
+                Line(g, C(0xB9822A), 1.6f, 9.5f, 16, 22.5f, 16);
+                break;
+            case "car":
+                Poly(g, 0x5E9BEA, 8, 14, 11, 7, 21, 7, 24, 14);
+                Poly(g, 0xD3EEFC, 10.5f, 14, 12.5f, 9, 19.5f, 9, 21.5f, 14);
+                Box(g, 0x3F86E0, 3, 13.5f, 26, 10.5f, 3);
+                Dot(g, 0xF9E3A0, 7.5f, 18, 1.8f, 1.8f);
+                Dot(g, 0xF9E3A0, 24.5f, 18, 1.8f, 1.8f);
+                Dot(g, 0x4A5060, 9.5f, 25, 3.4f, 3.4f);
+                Dot(g, 0x4A5060, 22.5f, 25, 3.4f, 3.4f);
                 break;
             case "plus":
                 Line(g, C(0x9AA0AE), 2.6f, 16, 5, 16, 27);
@@ -2561,29 +2722,108 @@ class TemplateForm : PopupForm {
         }
     }
 
-    const int LIST_H = 230, ROW_H = 46;
+    const int TOP = 74, TILE_H = 84, CHIP_H = 32, ROW_H = 46, GAP = 8, FOOT = 18;
+    public static Size Custom = Size.Empty;      // 직접 정한 창 크기 (화면 배율 적용 전, Empty = 기본)
     public EventTemplate Selected;
+    readonly IconButton closeBtn;
     readonly ScrollPane list;
+    readonly List<Cell> tiles = new List<Cell>();
     readonly List<ChipButton> chips = new List<ChipButton>();
+    readonly bool ready;
 
     public TemplateForm(Look look) : base("어떤 날을 추가할까요?", 420, look) {
-        float gap = 8, cw = (FW - PX * 2 - gap * 2) / 3f, ch = 84, y = 74;
-        for (int i = 0; i < EventTemplate.Main.Length; i++)
-            Put(MkCell(EventTemplate.Main[i], true), PX + i % 3 * (cw + gap), y + i / 3 * (ch + gap), cw, ch);
-        y += 3 * (ch + gap) + 14;
-
-        float x = PX;
+        foreach (Control c in Controls) if (c is IconButton) closeBtn = (IconButton)c;
+        foreach (var t in EventTemplate.Main) tiles.Add(Put(MkCell(t, true), 0, 0, 1, 1));
         foreach (string cat in EventTemplate.Categories) {
             string key = cat;
             var chip = new ChipButton { Text=cat, Px=13 };
             chip.Click += delegate { Filter(key); };
-            chips.Add(Put(chip, x, y, 48, 32));
-            x += 48 + 6;
+            chips.Add(Put(chip, 0, 0, 1, CHIP_H));
         }
-        y += 42;
-        list = Put(new ScrollPane(), PX - 10, y, FW - PX * 2 + 20, LIST_H);
+        list  = Put(new ScrollPane(), 0, 0, 1, 1);
+        ready = true;
+
+        var wa = Screen.PrimaryScreen.WorkingArea;
+        MinimumSize = new Size(Ui.Px(360), Ui.Px(580));
+        ClientSize  = new Size(Math.Min(wa.Width,  Ui.Px(Custom.IsEmpty ? FW  : Custom.Width)),
+                               Math.Min(wa.Height, Ui.Px(Custom.IsEmpty ? 720 : Custom.Height)));
+        Arrange();
         Filter(EventTemplate.Categories[0]);
-        SetHeight(y + LIST_H + 16);
+    }
+
+    // ── 창 크기 조절 (Resize) ─────────────────────────────
+    // 테두리가 없는 창이라, 가장자리에 마우스가 오면 Windows에 테두리라고 알려 준다 (Hit test)
+    protected override void WndProc(ref Message m) {
+        const int WM_NCHITTEST = 0x84, WM_EXITSIZEMOVE = 0x232;
+        base.WndProc(ref m);
+        if (m.Msg == WM_NCHITTEST && (int)m.Result == 1) {
+            long v = m.LParam.ToInt64();
+            m.Result = (IntPtr)HitTest(PointToClient(new Point((short)(v & 0xFFFF), (short)((v >> 16) & 0xFFFF))));
+        }
+        if (m.Msg == WM_EXITSIZEMOVE) RememberSize();
+    }
+
+    // Windows가 정한 번호: 1 안쪽, 10 왼쪽, 11 오른쪽, 12 위, 15 아래, 13과 14와 16과 17 모서리
+    int HitTest(Point p) {
+        int e = Ui.Px(8), corner = Ui.Px(18), w = ClientSize.Width, h = ClientSize.Height;
+        if (p.X >= w - corner && p.Y >= h - corner) return 17;
+        bool l = p.X < e, r = p.X >= w - e, t = p.Y < e, b = p.Y >= h - e;
+        if (!(l || r || t || b)) return 1;
+        bool nl = p.X < corner, nr = p.X >= w - corner, nt = p.Y < corner;
+        if (nt && nl) return 13;
+        if (nt && nr) return 14;
+        if (nl && p.Y >= h - corner) return 16;
+        return l ? 10 : r ? 11 : t ? 12 : 15;
+    }
+
+    void RememberSize() {
+        var s = new Size((int)Math.Round(ClientSize.Width / Ui.Dpi), (int)Math.Round(ClientSize.Height / Ui.Dpi));
+        if (!Custom.IsEmpty || s != new Size(FW, 720)) Custom = s;
+    }
+
+    protected override void OnResize(EventArgs e) {
+        base.OnResize(e);
+        if (!ready || ClientSize.Width == 0) return;
+        Arrange();
+        Native.RoundCorners(this, Ui.Px(20));
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);
+        Ui.Grip(e.Graphics, ClientSize, Ui.Dpi, look.Faint);
+    }
+
+    // 넓어지면 칸 수를 늘린다
+    void Arrange() {
+        int w = ClientSize.Width - Ui.Px(PX) * 2, x0 = Ui.Px(PX), gap = Ui.Px(GAP), y = Ui.Px(TOP);
+        closeBtn.Left = ClientSize.Width - Ui.Px(PX + 30);
+
+        int cols = w >= Ui.Px(960) ? 9 : w >= Ui.Px(560) ? 5 : 3;
+        for (int i = 0; i < tiles.Count; i++) {
+            int l = i % cols * (w + gap) / cols, r = (i % cols + 1) * (w + gap) / cols - gap;
+            tiles[i].SetBounds(x0 + l, y + i / cols * Ui.Px(TILE_H + GAP), r - l, Ui.Px(TILE_H));
+        }
+        y += (tiles.Count + cols - 1) / cols * Ui.Px(TILE_H + GAP) + Ui.Px(10);
+
+        // 글자 너비에 맞추고, 자리가 모자라면 다음 줄로 넘긴다
+        int x = 0, chipGap = Ui.Px(6);
+        foreach (var chip in chips) {
+            int cw = chip.FitWidth(w);
+            if (x > 0 && x + cw > w) { x = 0; y += chip.Height + chipGap; }
+            chip.SetBounds(x0 + x, y, cw, chip.Height);
+            x += cw + chipGap;
+        }
+        y += Ui.Px(CHIP_H + 8);
+
+        list.SetBounds(x0 - Ui.Px(10), y, w + Ui.Px(20), Math.Max(Ui.Px(ROW_H), ClientSize.Height - y - Ui.Px(FOOT)));
+        ArrangeRows();
+    }
+
+    void ArrangeRows() {
+        int w = list.Width - Ui.Px(12), cols = Math.Max(1, w / Ui.Px(270)), n = list.Inner.Controls.Count, h = Ui.Px(ROW_H);
+        for (int i = 0; i < n; i++) list.Inner.Controls[i].SetBounds(i % cols * w / cols, i / cols * h, w / cols, h);
+        list.SetContentHeight((n + cols - 1) / cols * h);
     }
 
     Cell MkCell(EventTemplate t, bool tile) {
@@ -2595,15 +2835,10 @@ class TemplateForm : PopupForm {
     void Filter(string cat) {
         foreach (var chip in chips) { chip.On = chip.Text == cat; chip.Invalidate(); }
         list.Clear();
-        int y = 0;
-        foreach (var t in EventTemplate.More) {
-            if (cat != EventTemplate.Categories[0] && t.Category != cat) continue;
-            var c = MkCell(t, false);
-            c.SetBounds(0, y, list.Width - Ui.Px(12), Ui.Px(ROW_H));
-            list.Inner.Controls.Add(c);
-            y += Ui.Px(ROW_H);
-        }
-        list.SetContentHeight(y);
+        bool all = cat == EventTemplate.Categories[0];
+        if (!all) foreach (var t in EventTemplate.Main) if (t.In(cat)) list.Inner.Controls.Add(MkCell(t, false));
+        foreach (var t in EventTemplate.More) if (all || t.In(cat)) list.Inner.Controls.Add(MkCell(t, false));
+        ArrangeRows();
         list.SlideIn();
     }
 }
@@ -3223,12 +3458,11 @@ class SingleInstance : IDisposable {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v8.2";
+    public const string VERSION      = "v8.3";
     public const string RELEASE_DATE = "2026.12.23";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string COPYRIGHT    = "© 2026 김민수";
     public const string BUILT_WITH   = "Built with Claude";
-    public const string FOOTER_TEXT  = NAME + ", " + BUILT_WITH;
     public const string REPO_URL     = "https://github.com/binarycraft01/d-day-app";
     public const string REPO_LABEL   = "github.com/binarycraft01/d-day-app";
 }
@@ -3333,7 +3567,7 @@ class DDayForm : Form {
     readonly ChipButton chip    = new ChipButton { Px=16, Arrow=true, Flat=true, TabStop=false };
     readonly Toolbar    toolbar = new Toolbar();
     readonly Toolbar.Item closeTool;
-    readonly TextLabel  clockLbl, creditLbl, emptyLbl;
+    readonly TextLabel  titleLbl, clockLbl, creditLbl, emptyLbl;
     int  autoWidth;
     bool empty;           // 보여줄 일정이 없음
 
@@ -3382,10 +3616,13 @@ class DDayForm : Form {
         toolbar.MouseUp += ChildMouseUp;
         Controls.Add(toolbar);
 
+        titleLbl  = AddText(Tone.Main,  StringAlignment.Near);
+        titleLbl.Style = FontStyle.Bold;
+        titleLbl.Text  = AppInfo.NAME;
         clockLbl  = AddText(Tone.Sub,   StringAlignment.Near);
         creditLbl = AddText(Tone.Faint, StringAlignment.Far);
         emptyLbl  = AddText(Tone.Sub,   StringAlignment.Center);
-        creditLbl.Text = AppInfo.FOOTER_TEXT;
+        creditLbl.Text = AppInfo.BUILT_WITH;
 
         LoadSettings();
         Build();                 // 크기를 먼저 확정해야 위치 검증이 정확함
@@ -3503,6 +3740,12 @@ class DDayForm : Form {
                         if (p.Length == 2 && int.TryParse(p[0], out w) && int.TryParse(p[1], out h) && w > 0 && h > 0)
                             custom = new Size(w, h);
                     }
+                    if (l.StartsWith("pickersize=")) {     // 일정 추가 창의 크기
+                        string[] p = l.Substring(11).Split('x');
+                        int w, h;
+                        if (p.Length == 2 && int.TryParse(p[0], out w) && int.TryParse(p[1], out h) && w > 0 && h > 0 && w < 10000 && h < 10000)
+                            TemplateForm.Custom = new Size(w, h);
+                    }
                     if (l.StartsWith("group="))  groupFilter = l.Substring(6).Trim();
                     if (l.StartsWith("groups=")) {
                         groups.Clear();
@@ -3537,6 +3780,7 @@ class DDayForm : Form {
                 "scale="   + (int)Math.Round(scale * 100) + "\r\n" +
                 "view="    + view.ToString().ToLower() + "\r\n" +
                 "size="    + (custom.IsEmpty ? "auto" : custom.Width + "x" + custom.Height) + "\r\n" +
+                "pickersize=" + (TemplateForm.Custom.IsEmpty ? "auto" : TemplateForm.Custom.Width + "x" + TemplateForm.Custom.Height) + "\r\n" +
                 "group="   + groupFilter + "\r\n" +
                 "groups="  + string.Join("|", groups.ToArray()) + "\r\n" +
                 "lastalarm=" + lastAlarm.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
@@ -3743,17 +3987,7 @@ class DDayForm : Form {
 
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);
-        // 우하단 크기 조절 그립 (점 6개, 흐리게)
-        var g = e.Graphics;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        int W = ClientSize.Width, H = ClientSize.Height;
-        int d = Math.Max(2, S(2));
-        int[] ox = { 7, 12, 7, 17, 12, 7 };
-        int[] oy = { 7, 7, 12, 7, 12, 17 };
-        using (var br = new SolidBrush(look.Faint)) {
-            for (int i = 0; i < ox.Length; i++)
-                g.FillEllipse(br, W - S(ox[i]) - d / 2, H - S(oy[i]) - d / 2, d, d);
-        }
+        Ui.Grip(e.Graphics, ClientSize, Fit * Ui.Dpi, look.Faint);
     }
 
     // ── 하위 창 ───────────────────────────────────────────
@@ -3770,7 +4004,10 @@ class DDayForm : Form {
         EventTemplate t;
         using (var tf = new TemplateForm(look)) {
             Native.CenterOnScreenOf(tf, this);
-            if (tf.ShowDialog(this) != DialogResult.OK) return;
+            Size before = TemplateForm.Custom;
+            DialogResult picked = tf.ShowDialog(this);
+            if (TemplateForm.Custom != before) SaveSettings();
+            if (picked != DialogResult.OK) return;
             t = tf.Selected;
         }
         DEvent draft = t.Create(DateTime.Today);
@@ -4005,6 +4242,7 @@ class DDayForm : Form {
         toolbar.Items[0].Glyph = ViewGlyphs[(int)view];
         BuildTray();
 
+        titleLbl.Px   = 38 * Fit;
         clockLbl.Text = FooterNow();
         clockLbl.Px   = 12.5f * Fit;
         creditLbl.Px  = 11 * Fit;
@@ -4024,10 +4262,11 @@ class DDayForm : Form {
         ResumeLayout(false);
     }
 
+    const int TITLE_H = 54;       // 맨 위 앱 이름이 차지하는 높이
     int ButtonsWidth { get { return S(33) * toolbar.Items.Count; } }
 
     Size MinSize() {
-        return new Size(ButtonsWidth + S(96) + S(18) * 2, S(62) + S(100) + S(46));
+        return new Size(ButtonsWidth + S(96) + S(18) * 2, S(62 + TITLE_H) + S(100) + S(46));
     }
 
     // 창 크기에 맞춰 요소를 배치한다 (Layout)
@@ -4035,14 +4274,15 @@ class DDayForm : Form {
         SuspendLayout();
         var wa = IsHandleCreated ? Screen.FromControl(this).WorkingArea : Screen.PrimaryScreen.WorkingArea;
         Size min = MinSize();
-        int PX   = S(18), top = S(62), foot = S(46);
+        int PX   = S(18), bar = S(16 + TITLE_H), top = S(62 + TITLE_H), foot = S(46);
         int CW   = custom.IsEmpty ? autoWidth
                  : Math.Max(min.Width, Math.Min(Ui.Px(custom.Width), wa.Width)) - PX * 2;
 
         int x = PX + CW - ButtonsWidth;
-        toolbar.SetBounds(x + S(7), S(16), ButtonsWidth, S(33));       // 마지막 버튼 그림이 카드 끝과 맞게
+        titleLbl.SetBounds(PX + S(3), S(16), CW - S(3), S(50));
+        toolbar.SetBounds(x + S(7), bar, ButtonsWidth, S(33));       // 마지막 버튼 그림이 카드 끝과 맞게
         chip.Height = S(33);         // 너비 계산이 높이를 쓰므로 먼저 정한다
-        chip.SetBounds(PX + S(4), S(16), chip.FitWidth(x - PX - S(6)), chip.Height);
+        chip.SetBounds(PX + S(4), bar, chip.FitWidth(x - PX - S(6)), chip.Height);
 
         // 카드가 커지거나 떠오를 자리만큼 넓게 잡는다
         int bleed = S(CardBoard.BLEED);
@@ -4054,7 +4294,7 @@ class DDayForm : Form {
         else if (empty)
             bodyH = S(90);
         else
-            bodyH = Math.Min(board.ContentHeight, Math.Max(S(120), Math.Min(board.PreferredMaxHeight, wa.Height - S(120)))) - bleed * 2;
+            bodyH = Math.Min(board.ContentHeight, Math.Max(S(120), Math.Min(board.PreferredMaxHeight, wa.Height - S(120 + TITLE_H)))) - bleed * 2;
         board.Height = bodyH + bleed * 2;
         board.ScrollTo(board.Scroll);   // 일정이 줄거나 창이 커졌을 때 범위 안으로
         emptyLbl.SetBounds(PX, top, CW, bodyH);
