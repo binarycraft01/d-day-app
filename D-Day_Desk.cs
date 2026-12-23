@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("8.1.0.0")]
+[assembly: AssemblyVersion("8.2.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 // 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
@@ -109,9 +109,9 @@ static class Ui {
     public static readonly float Dpi = ReadDpi();
     static Ui() {}      // 처음 쓰는 순간에 배율을 읽게 한다 (SetDpiAware보다 먼저 읽으면 항상 100%로 나온다)
     static float ReadDpi() {
-        // 가장 긴 설정 창(약 800)이 화면에 다 들어오는 만큼까지만 키운다 (예: 1080p 노트북의 150%)
-        float fit = Screen.PrimaryScreen.WorkingArea.Height / 820f;
-        using (var g = Graphics.FromHwnd(IntPtr.Zero)) return Math.Max(1f, Math.Min(fit, g.DpiX / 96f));
+        // 가장 긴 설정 창(780)이 화면에 다 들어오게 맞춘다. 1080p의 150%는 덜 키우고, 1366x768은 조금 줄인다
+        float fit = Screen.PrimaryScreen.WorkingArea.Height / 796f;
+        using (var g = Graphics.FromHwnd(IntPtr.Zero)) return Math.Max(0.7f, Math.Min(fit, g.DpiX / 96f));
     }
     public static int Px(float v) { return (int)Math.Round(v * Dpi); }
 
@@ -617,15 +617,38 @@ static class EventStore {
         return ev;
     }
 
+    // UTF-8로 읽고, 메모장에서 ANSI(한글 Windows는 CP949)로 저장한 파일이면 그 방식으로 다시 읽는다
+    static string[] ReadLines(string path) {
+        try { return File.ReadAllLines(path, new UTF8Encoding(true, true)); }
+        catch (DecoderFallbackException) { return File.ReadAllLines(path, Encoding.Default); }
+    }
+
+    // 화면 표시용. 파일을 못 읽으면 빈 목록
     public static List<DEvent> Load(string path) {
+        try { return Read(path); }
+        catch (IOException) {} catch (UnauthorizedAccessException) {}
+        return new List<DEvent>();
+    }
+
+    // 고쳐서 다시 저장할 때 쓴다. 못 읽으면 예외를 내서, 빈 목록으로 덮어쓰지 않게 한다
+    public static List<DEvent> Read(string path) {
         var r = new List<DEvent>();
         if (!File.Exists(path)) return r;
-        try {
-            foreach (var line in File.ReadAllLines(path, Encoding.UTF8)) {
-                DEvent ev = ParseLine(line);
-                if (ev != null) r.Add(ev);
-            }
-        } catch (IOException) {} catch (UnauthorizedAccessException) {}
+        foreach (var line in ReadLines(path)) {
+            DEvent ev = ParseLine(line);
+            if (ev != null) r.Add(ev);
+        }
+        return r;
+    }
+
+    // 날짜 오타처럼 알아볼 수 없는 줄. 저장할 때 지우지 않고 그대로 남긴다
+    static List<string> UnreadableLines(string path) {
+        var r = new List<string>();
+        if (!File.Exists(path)) return r;
+        foreach (var line in ReadLines(path)) {
+            string l = line.Trim();
+            if (l.Length > 0 && !l.StartsWith("#") && ParseLine(l) == null) r.Add(l);
+        }
         return r;
     }
 
@@ -660,14 +683,16 @@ static class EventStore {
         return sb.ToString();
     }
 
-    // 임시 파일에 먼저 쓴 뒤 교체 → 쓰기 도중 실패해도 원본 보존
+    // 임시 파일에 먼저 쓴 뒤 교체 → 쓰기 도중 실패해도 원본 보존. 직전 내용은 events.txt.bak에 남긴다
     public static void Save(string path, List<DEvent> list) {
         var sb = new StringBuilder(Header);
         foreach (var ev in list)
             if (Sanitize(ev.Name).Length > 0) sb.Append(FormatLine(ev)).Append("\r\n");
+        foreach (string l in UnreadableLines(path)) sb.Append(l).Append("\r\n");
         string tmp = path + ".tmp";
         try {
             File.WriteAllText(tmp, sb.ToString(), new UTF8Encoding(true));
+            if (File.Exists(path)) File.Copy(path, path + ".bak", true);
             File.Copy(tmp, path, true);
         } finally {
             try { if (File.Exists(tmp)) File.Delete(tmp); } catch {}
@@ -677,7 +702,7 @@ static class EventStore {
     // 한 건만 바꾼다. 메모장으로 그 사이 고쳤을 수 있으니 파일을 다시 읽어 같은 줄을 찾는다.
     // before == null 이면 추가, after == null 이면 삭제
     public static void Replace(string path, DEvent before, DEvent after) {
-        var list = Load(path);
+        var list = Read(path);
         int at = -1;
         if (before != null) {
             string key = FormatLine(before);
@@ -691,7 +716,8 @@ static class EventStore {
 
 // ── 카드 배경 사진 보관 (앱 폴더의 images 폴더) ──────────────
 static class ImageStore {
-    const int MAX_SIDE = 900;
+    const int  MAX_SIDE   = 900;
+    const long MAX_PIXELS = 120000000;     // 파일은 작아도 펼치면 메모리를 다 쓰는 사진(Decompression bomb) 차단
     public static readonly string Dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "images");
 
     // 폴더 밖을 가리키는 값은 무시
@@ -702,7 +728,8 @@ static class ImageStore {
     // 사진 파일을 읽어 방향 보정 + 축소한 사본을 만든다 (원본 파일은 잠그지 않음)
     public static Bitmap ReadScaled(string file) {
         using (var ms = new MemoryStream(File.ReadAllBytes(file)))
-        using (var src = Image.FromStream(ms)) {
+        using (var src = Image.FromStream(ms, false, false)) {     // 크기만 먼저 읽는다
+            if ((long)src.Width * src.Height > MAX_PIXELS) throw new NotSupportedException("사진이 너무 큽니다");
             Rotate(src);
             float k = Math.Min(1f, MAX_SIDE / (float)Math.Max(src.Width, src.Height));
             var bmp = new Bitmap(Math.Max(1, (int)(src.Width * k)), Math.Max(1, (int)(src.Height * k)));
@@ -1514,6 +1541,9 @@ class TextField : UiControl {
         Box.Font = Ui.Font(px, st);
         Box.GotFocus  += delegate { focus.Target = 1; Animate(); };
         Box.LostFocus += delegate { focus.Target = 0; Animate(); };
+        Box.KeyDown   += delegate(object o, KeyEventArgs e) {
+            if (e.KeyData == (Keys.Control | Keys.A)) { Box.SelectAll(); e.SuppressKeyPress = true; }
+        };
         Controls.Add(Box);
     }
     protected virtual int RightPad { get { return 0; } }     // 오른쪽에 비워 둘 폭
@@ -1554,7 +1584,7 @@ class TextField : UiControl {
 // ── 날짜 칸 (Date field): 직접 입력하거나 달력에서 고른다 ────
 class DateField : TextField {
     int y, m, d;
-    bool lunar, setting;
+    bool lunar, setting, entered;
     ToolStripDropDown drop;
     public event EventHandler Changed;
     public bool Valid { get { return !Invalid; } }
@@ -1568,6 +1598,9 @@ class DateField : TextField {
         Box.KeyDown     += delegate(object s, KeyEventArgs e) {
             if (e.KeyCode == Keys.Down) { e.Handled = true; OpenCalendar(); }
         };
+        // 처음 누르면 전체 선택: 10글자가 꽉 차 있어 선택하지 않으면 새로 쓸 수 없다
+        Box.GotFocus    += delegate { entered = true; };
+        Box.MouseUp     += delegate { if (entered && Box.SelectionLength == 0) Box.SelectAll(); entered = false; };
         SetDate(y, m, d, lunar);
     }
     protected override int RightPad { get { return Ui.Px(lunar ? 34 : 18); } }
@@ -1607,7 +1640,8 @@ class DateField : TextField {
     }
     protected override void OnMouseUp(MouseEventArgs e) {
         base.OnMouseUp(e);
-        if (e.Button == MouseButtons.Left) OpenCalendar();
+        if (e.Button == MouseButtons.Left && e.X > Box.Right) OpenCalendar();
+        else if (entered) { Box.SelectAll(); entered = false; }
     }
 
     public CalendarView OpenCalendar() {
@@ -2441,13 +2475,14 @@ class PopupForm : Form {
     readonly Spring height = new Spring(0, 260, 30);
     protected void SetHeight(float h) {
         height.Target = Ui.Px(h);
-        if (!Visible) height.Jump(height.Target);
-        Animator.Run(this, "height", delegate(float dt) {
-            bool go = height.Step(dt);
-            ClientSize = new Size(Ui.Px(FW), (int)Math.Round(height.X));
-            Native.RoundCorners(this, Ui.Px(20));
-            return go;
-        });
+        if (!Visible) {      // 나오기 전에 크기가 정해져야 화면 가운데에 놓을 수 있다
+            height.Jump(height.Target);
+            ApplyHeight();
+        } else Animator.Run(this, "height", delegate(float dt) { bool go = height.Step(dt); ApplyHeight(); return go; });
+    }
+    void ApplyHeight() {
+        ClientSize = new Size(Ui.Px(FW), (int)Math.Round(height.X));
+        Native.RoundCorners(this, Ui.Px(20));
     }
 
     protected override void OnShown(EventArgs e) { base.OnShown(e); Native.RoundCorners(this, Ui.Px(20)); }
@@ -2950,7 +2985,7 @@ class EventEditorForm : PopupForm {
         });
         saveBtn = AddButton("저장", true, PX + 138, 0, w - 138, delegate { Save(); });
 
-        var events = EventStore.Load(path);
+        var events = EventStore.Read(path);
         if (events.Count == 0) events.Add(NewEvent());
         foreach (var ev in events) AddRow(ev);
         Relayout();
@@ -3188,7 +3223,7 @@ class SingleInstance : IDisposable {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v8.1";
+    public const string VERSION      = "v8.2";
     public const string RELEASE_DATE = "2026.12.23";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string COPYRIGHT    = "© 2026 김민수";
@@ -3299,7 +3334,8 @@ class DDayForm : Form {
     readonly Toolbar    toolbar = new Toolbar();
     readonly Toolbar.Item closeTool;
     readonly TextLabel  clockLbl, creditLbl, emptyLbl;
-    int autoWidth;
+    int  autoWidth;
+    bool empty;           // 보여줄 일정이 없음
 
     // 모니터 구성 변경 감지
     EventHandler displayHandler;
@@ -3317,8 +3353,10 @@ class DDayForm : Form {
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
 
         string iconPath = Path.Combine(baseDir, "icon.ico");
-        if (File.Exists(iconPath)) Icon = new Icon(iconPath);
-        tray.Icon = File.Exists(iconPath) ? new Icon(iconPath, SystemInformation.SmallIconSize) : SystemIcons.Application;
+        tray.Icon = SystemIcons.Application;
+        try {
+            if (File.Exists(iconPath)) { Icon = new Icon(iconPath); tray.Icon = new Icon(iconPath, SystemInformation.SmallIconSize); }
+        } catch (Exception) {}       // 깨진 아이콘 파일 때문에 앱이 안 켜지면 안 된다
         tray.MouseClick        += delegate(object s, MouseEventArgs e) { if (e.Button == MouseButtons.Left) ShowWidget(); };
         tray.BalloonTipClicked += delegate { ShowWidget(); };
 
@@ -3400,7 +3438,9 @@ class DDayForm : Form {
         base.Dispose(disposing);
     }
 
-    int S(float v) { return (int)Math.Round(v * scale * Ui.Dpi); }
+    // 화면에 실제로 쓰는 배율. 세로 모니터에서 크게 키워도 버튼이 화면 밖으로 나가지 않게 막는다
+    float Fit { get { return Math.Min(scale, Screen.PrimaryScreen.WorkingArea.Width / (390 * Ui.Dpi)); } }
+    int S(float v) { return (int)Math.Round(v * Fit * Ui.Dpi); }
 
     string FooterNow() {
         DateTime n = DateTime.Now;
@@ -3754,7 +3794,10 @@ class DDayForm : Form {
 
     // ✎ 버튼: 모든 일정을 한 표에서 편집
     void OpenEditor() {
-        using (var ed = new EventEditorForm(eventsFile, groupFilter, look)) {
+        EventEditorForm form;
+        try { form = new EventEditorForm(eventsFile, groupFilter, look); }
+        catch (Exception ex) { AlertForm.Tell(this, look, "일정을 읽지 못했어요", ex.Message); return; }
+        using (var ed = form) {
             Native.CenterOnScreenOf(ed, this);
             if (ed.ShowDialog(this) == DialogResult.OK) Build();
         }
@@ -3764,12 +3807,14 @@ class DDayForm : Form {
         using (var f = new GroupForm(AllGroups(), EventStore.Load(eventsFile), look)) {
             Native.CenterOnScreenOf(f, this);
             if (f.ShowDialog(this) != DialogResult.OK) return;
-            var list = EventStore.Load(eventsFile);
-            foreach (var ev in list) {
-                string v;
-                if (f.Renamed.TryGetValue(ev.Group, out v)) ev.Group = v;
+            try {
+                var list = EventStore.Read(eventsFile);
+                foreach (var ev in list) {
+                    string v;
+                    if (f.Renamed.TryGetValue(ev.Group, out v)) ev.Group = v;
+                }
+                EventStore.Save(eventsFile, list);
             }
-            try { EventStore.Save(eventsFile, list); }
             catch (Exception ex) {
                 AlertForm.Tell(this, look, "저장하지 못했어요", ex.Message);
                 return;
@@ -3956,23 +4001,24 @@ class DDayForm : Form {
 
         chip.Text = groupFilter.Length > 0 ? groupFilter : classic ? "D-DAY" : ALL_GROUPS;
         chip.Tag  = classic ? (object)look.Ac : null;
-        chip.Px   = 17 * scale;
+        chip.Px   = 17 * Fit;
         toolbar.Items[0].Glyph = ViewGlyphs[(int)view];
         BuildTray();
 
         clockLbl.Text = FooterNow();
-        clockLbl.Px   = 12.5f * scale;
-        creditLbl.Px  = 11 * scale;
-        emptyLbl.Px   = 14 * scale;
+        clockLbl.Px   = 12.5f * Fit;
+        creditLbl.Px  = 11 * Fit;
+        emptyLbl.Px   = 14 * Fit;
         emptyLbl.Text = groupFilter.Length == 0 ? "+ 버튼으로 첫 일정을 추가해 보세요" : "이 그룹에는 아직 일정이 없어요";
-        emptyLbl.Visible = events.Count == 0;
-        board.Visible    = events.Count > 0;
-        board.SetItems(events, look, scale * Ui.Dpi, view, DateTime.Now);
+        empty = events.Count == 0;      // 창이 뜨기 전에는 Visible이 항상 false로 읽혀 따로 기억한다
+        emptyLbl.Visible = empty;
+        board.Visible    = !empty;
+        board.SetItems(events, look, Fit * Ui.Dpi, view, DateTime.Now);
 
         // 내용에 맞춘 너비: 카드 2장, 푸터, 줄 보기면 가장 긴 이름 기준
         float footer = Ui.Measure(clockLbl.Text, clockLbl.Px, FontStyle.Regular) + Ui.Measure(creditLbl.Text, creditLbl.Px, FontStyle.Regular);
         autoWidth = Math.Max(S(330), (int)footer + S(20));
-        if (rows) autoWidth = Math.Max(autoWidth, CardPainter.RowWidth(events, scale * Ui.Dpi, !classic));
+        if (rows) autoWidth = Math.Max(autoWidth, CardPainter.RowWidth(events, Fit * Ui.Dpi, !classic));
 
         Arrange();
         ResumeLayout(false);
@@ -3995,7 +4041,8 @@ class DDayForm : Form {
 
         int x = PX + CW - ButtonsWidth;
         toolbar.SetBounds(x + S(7), S(16), ButtonsWidth, S(33));       // 마지막 버튼 그림이 카드 끝과 맞게
-        chip.SetBounds(PX + S(4), S(16), chip.FitWidth(x - PX - S(6)), S(33));
+        chip.Height = S(33);         // 너비 계산이 높이를 쓰므로 먼저 정한다
+        chip.SetBounds(PX + S(4), S(16), chip.FitWidth(x - PX - S(6)), chip.Height);
 
         // 카드가 커지거나 떠오를 자리만큼 넓게 잡는다
         int bleed = S(CardBoard.BLEED);
@@ -4004,7 +4051,7 @@ class DDayForm : Form {
         int bodyH;
         if (!custom.IsEmpty)
             bodyH = Math.Max(min.Height, Math.Min(Ui.Px(custom.Height), wa.Height)) - top - foot;
-        else if (emptyLbl.Visible)
+        else if (empty)
             bodyH = S(90);
         else
             bodyH = Math.Min(board.ContentHeight, Math.Max(S(120), Math.Min(board.PreferredMaxHeight, wa.Height - S(120)))) - bleed * 2;
