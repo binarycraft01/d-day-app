@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("8.7.0.0")]
+[assembly: AssemblyVersion("8.8.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 // 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
@@ -179,7 +179,8 @@ static class Ui {
         Font f = Get(family, px, st);
         if (fit) {
             float w = Width(s, f);
-            if (w > r.Width) f = Get(family, px * Math.Max(0.6f, r.Width / w * 0.98f), st);
+            // 글꼴 크기는 0.5px 단위로 반올림되므로, 실제로 들어갈 때까지 줄인다
+            for (float q = Math.Min(1, r.Width / w * 0.98f); w > r.Width && q >= 0.55f; q -= 0.04f) { f = Get(family, px * q, st); w = Width(s, f); }
         }
         g.TextRenderingHint = f.Size < 17 ? System.Drawing.Text.TextRenderingHint.AntiAliasGridFit
                                           : System.Drawing.Text.TextRenderingHint.AntiAlias;
@@ -1354,9 +1355,6 @@ static class Icons {
                     g.FillEllipse(br, 3, 6, 7, 7);  g.FillEllipse(br, 3, 19, 7, 7);
                     g.FillRectangle(br, 13, 8, 16, 3); g.FillRectangle(br, 13, 21, 16, 3);
                     break;
-                case "classic":
-                    for (int i = 0; i < 3; i++) { g.FillRectangle(br, 3, 5 + i * 9, 16, 3); g.FillRectangle(br, 23, 5 + i * 9, 6, 3); }
-                    break;
                 case "refresh":
                     using (var pen = new Pen(c, 3.2f)) g.DrawArc(pen, 5, 5, 22, 22, -30, 290);
                     g.FillPolygon(br, new PointF[] { new PointF(30, 4), new PointF(30, 15), new PointF(19.5f, 12.5f) });
@@ -2299,7 +2297,7 @@ class ScrollPane : UiControl {
 }
 
 // ── 카드 그리기 (위젯 목록과 편집 창 미리보기가 같이 쓴다) ───
-enum ViewMode { Classic, Small, Medium, Large, List }   // Classic = v6.5까지의 위젯 화면
+enum ViewMode { Small, Medium, Large, List }
 
 class CardPainter : IDisposable {
     readonly Dictionary<string, Bitmap> cache   = new Dictionary<string, Bitmap>();   // 카드 크기에 맞춰 자른 것
@@ -2415,24 +2413,22 @@ class CardPainter : IDisposable {
     }
 
     // 이름과 날짜가 잘리지 않는 줄 너비 (이름은 420까지)
-    public static int RowWidth(List<DEvent> events, float k, bool icon) {
+    public static int RowWidth(List<DEvent> events, float k) {
         float max = 0;
         foreach (var ev in events) max = Math.Max(max, Math.Min(Ui.Measure(ev.Name, 14.5f * k / Ui.Dpi, FontStyle.Bold), 420 * k));
-        return (int)(max + (100 + 30 + (icon ? 52 : 0)) * k);
+        return (int)(max + 182 * k);
     }
 
-    // 목록 보기 한 줄. icon = false면 기본 보기
-    public void Row(Graphics g, Rectangle r, DEvent ev, DDayInfo info, Look look, float k, bool icon) {
+    // 목록 보기 한 줄
+    public void Row(Graphics g, Rectangle r, DEvent ev, DDayInfo info, Look look, float k) {
         g.SmoothingMode = SmoothingMode.AntiAlias;
         Color tint = look.Tint(ev.ColorKey), name = look.Tx, date = look.Sub, num = tint;
         if (info.Past) { name = look.Sub; num = date = look.Faint; }
         float pad = 10 * k, ic = 40 * k, numW = 100 * k, u = k / Ui.Dpi, mid = r.Y + r.Height / 2f;
-        if (icon) {
-            var b = new RectangleF(r.X + pad, mid - ic / 2f, ic, ic);
-            Ui.Plate(g, b, ic * 0.34f, look.Fill);
-            Icons.Draw(g, ev.Icon, RectangleF.Inflate(b, -ic * 0.21f, -ic * 0.21f));
-        }
-        float tx = r.X + pad + (icon ? ic + 12 * k : 0), tw = r.Right - pad - numW - 6 * k - tx;
+        var b = new RectangleF(r.X + pad, mid - ic / 2f, ic, ic);
+        Ui.Plate(g, b, ic * 0.34f, look.Fill);
+        Icons.Draw(g, ev.Icon, RectangleF.Inflate(b, -ic * 0.21f, -ic * 0.21f));
+        float tx = r.X + pad + ic + 12 * k, tw = r.Right - pad - numW - 6 * k - tx;
         Ui.Text(g, ev.Name, 14.5f * u, FontStyle.Bold, name, new RectangleF(tx, mid - 20 * k, tw, 22 * k), StringAlignment.Near, false);
         Ui.Text(g, DDayCalc.InputDateStr(ev), 12 * u, FontStyle.Regular, date, new RectangleF(tx, mid + 2 * k, tw, 17 * k), StringAlignment.Near, false);
         var nr = new RectangleF(r.Right - pad - numW, r.Y, numW, r.Height);
@@ -2536,7 +2532,10 @@ class CardBoard : UiControl {
 
     float    k = 1f;
     ViewMode view;
-    int      layoutW, lastCols, contentH, hover = -1, press = -1;
+    int      layoutW, cols = 1, contentH, bodyH, hover = -1, press = -1;
+    int      cardW, cardH;           // 지금 카드 크기
+    float    zoom = 1f;              // 카드 크기에 맞춘 글자와 그림의 배율
+    int      wheel;                  // 한 칸이 안 되는 휠 움직임을 모은다
     Point    downAt;
     bool     down;
 
@@ -2562,19 +2561,19 @@ class CardBoard : UiControl {
     public int ContentHeight { get { return contentH; } }
     public int Scroll        { get { return (int)Math.Round(scroll.Target); } }
 
-    // 한 번에 보여줄 최대 높이 (작게 3줄, 중간 5줄, 크게 2줄, 목록 10줄)
-    public int PreferredMaxHeight {
-        get {
-            int pad = S(BLEED) * 2;
-            switch (view) {
-                case ViewMode.Small:   return items.Count == 0 ? 0 : items[0].Rect.Height * 3 + S(10) * 2 + pad;
-                case ViewMode.Medium:  return S(84) * 5 + S(10) * 4 + pad;
-                case ViewMode.Large:   return S(200) * 2 + S(10) + pad;
-                case ViewMode.Classic: return int.MaxValue;   // 예전처럼 전부 보여주고 화면 높이에서만 제한
-                default:               return S(ROW_H) * 10 + pad;
-            }
-        }
-    }
+    bool Rows { get { return view == ViewMode.List; } }
+    int  Gap  { get { return Rows ? 0 : S(10); } }
+    int  Pitch { get { return cardH + Gap; } }
+
+    // 보기마다 다른 카드의 기준 크기와 한계 (배율 1 기준)
+    float RefW { get { return view == ViewMode.Small ? 140 : 300; } }
+    float RefH { get { return view == ViewMode.Small ? 140 : view == ViewMode.Medium ? 84 : view == ViewMode.Large ? 200 : ROW_H; } }
+    float MinH { get { return view == ViewMode.Small ? 132 : view == ViewMode.Large ? 184 : RefH; } }        // 이보다 낮으면 글자가 겹친다
+    float MaxZoom { get { return view == ViewMode.Small ? 2.2f : Rows ? 1.25f : 1.8f; } }                       // 카드가 커질 때 글자를 키우는 한계
+    float MaxTall { get { return view == ViewMode.Small ? 1.3f : view == ViewMode.Medium ? 0.5f : 0.9f; } }    // 너비에 대한 높이의 한계
+
+    // 카드 한 줄(목록은 세 줄)이 온전히 보이는 높이. 창은 이보다 작아지지 않는다
+    public int MinBody { get { return items.Count == 0 ? S(90) : S(MinH) * (Rows ? Math.Min(3, items.Count) : 1); } }
 
     // events는 표시 순서대로. 이미 있던 카드는 새 자리로 미끄러지고, 새 카드는 떠오른다
     public void SetItems(List<DEvent> events, Look look, float scale, ViewMode view, DateTime now) {
@@ -2597,23 +2596,86 @@ class CardBoard : UiControl {
         // 자리는 창 너비가 정해진 뒤 Relayout이 잡는다
     }
 
-    // 폭에 맞춰 열 수와 카드 크기를 다시 정한다 (Responsive layout)
+    // 카드 크기에 어울리는 글자 배율
+    float ZoomFor(int w, int h) { return Math.Max(0.9f, Math.Min(MaxZoom, Math.Min(w / (RefW * k), h / (RefH * k)))); }
+
+    // cols열일 때의 카드 높이. room = 보여줄 줄 수에 나눠 줄 높이
+    int CardHeight(int w, int room, int lines) {
+        int h = (room - Gap * (lines - 1)) / lines;
+        float most = Rows ? S(RefH * MaxZoom) : Math.Min(w * MaxTall, S(RefH * MaxZoom) * 1.2f);
+        return Math.Min(h, Math.Max(S(MinH), (int)most));
+    }
+
+    // 창 크기에 맞춰 열 수와 카드 크기를 정한다 (Responsive layout). 너비와 높이를 함께 본다.
+    // body = 쓸 수 있는 높이 (0 = 내용에 맞춰 정함, 그때는 limit까지). 정해진 높이를 돌려준다
+    int Choose(int body, int limit) {
+        int n = items.Count, W = CardsWidth, gap = Gap, minH = S(MinH);
+        int most = Math.Max(1, Math.Min(Math.Max(1, n), (W + gap) / (S(RefW) + gap)));
+        cols = most;
+        if (n == 0) { cardW = Math.Max(10, W); cardH = minH; zoom = 1; bodyH = contentH = body; return body; }
+
+        if (body <= 0) {         // 자동 높이: 내용만큼, 넘치면 온전한 줄 수만큼만
+            if (Rows) cols = 1;
+            cardW = Math.Max(10, (W - gap * (cols - 1)) / cols);
+            zoom  = Rows ? 1 : Math.Max(0.9f, Math.Min(1.6f, cardW / (RefW * k)));
+            if (view != ViewMode.Small) zoom = Math.Min(zoom, 1.3f);
+            cardH = Math.Max(minH, (int)(S(RefH) * zoom));
+            int all = (n + cols - 1) / cols, show = view == ViewMode.Small ? 3 : view == ViewMode.Medium ? 5 : view == ViewMode.Large ? 2 : all;
+            show  = Math.Max(1, Math.Min(Math.Min(all, show), (limit + gap) / (cardH + gap)));
+            bodyH = show * Pitch - gap;
+            contentH = all * Pitch - gap;
+            return bodyH;
+        }
+
+        // 한 화면에 다 들어가는 배치 가운데, 카드가 가장 넓게 자리를 채우고 글자가 큰 것
+        double best = 0;
+        for (int c = 1; c <= most; c++) {
+            int lines = (n + c - 1) / c, w = (W - gap * (c - 1)) / c;
+            if ((body - gap * (lines - 1)) / lines < minH) continue;
+            int h = CardHeight(w, body, lines);
+            if (!Rows) w = Math.Min(w, (int)(h * (view == ViewMode.Medium ? 6 : 2.6f)));
+            double filled = (lines * (h + gap) - gap) / (double)body;
+            double score  = (double)w * h * n * ZoomFor(w, h) * (0.5 + 0.5 * filled);
+            if (score <= best) continue;
+            best = score; cols = c; cardW = w; cardH = h;
+            if (Rows) break;                          // 목록은 한 줄로 다 보이면 그대로 둔다
+        }
+        int total;
+        if (best > 0) {
+            total = (n + cols - 1) / cols;
+            bodyH = body;
+            contentH = total * Pitch - gap;
+        } else {                 // 다 안 들어가면 온전한 줄만 보이게 나누고 나머지는 넘겨 본다
+            cardW = Math.Max(10, (W - gap * (cols - 1)) / cols);
+            total = (n + cols - 1) / cols;
+            int want = Math.Max(minH, S(RefH));       // 카드를 키우기보다 여러 개를 보여준다
+            int show = Math.Max(1, Math.Min((body + gap) / (minH + gap), (int)Math.Round((body + gap) / (double)(want + gap))));
+            show  = Math.Min(show, total);
+            cardH = Math.Max(minH, (body - gap * (show - 1)) / show);
+            bodyH = show * Pitch - gap;               // 나머지 몇 픽셀에 다음 줄이 비치지 않게
+            contentH = total * Pitch - gap;
+        }
+        zoom = ZoomFor(cardW, cardH);
+        return body;
+    }
+
+    // 카드 목록이 차지할 높이 (위아래 여백 제외)
+    public int BodyHeight { get { return bodyH; } }
+
     // live = 창 크기를 끄는 중. 카드 크기는 바로 따라가고(그림을 늘리지 않아 글자가 선명하다),
     // 열 수가 바뀔 때만 자리를 옮겨 간다
-    public void Relayout(int width, bool live) {
+    public int Relayout(int width, int body, int limit, bool live) {
         layoutW = width; painter.Fast = live;
-        bool rows = view == ViewMode.List || view == ViewMode.Classic;
-        int gap   = rows ? 0 : S(10), W = CardsWidth, off = S(BLEED);
-        int minW  = S(view == ViewMode.Small ? 140 : 300);
-        int cols  = rows ? 1 : Math.Max(1, (W + gap) / (minW + gap));
-        int w     = Math.Max(10, (W - gap * (cols - 1)) / cols);
-        int h     = view == ViewMode.Small ? w : S(view == ViewMode.Medium ? 84 : view == ViewMode.Large ? 200 : ROW_H);
-        bool resized = false, follow = live && cols == lastCols;
-        lastCols = cols;
+        int oldCols = cols, oldPitch = Math.Max(1, Pitch), first = (int)Math.Round(scroll.Target / oldPitch) * cols;   // 맨 위에 보이던 일정
+        float oldZoom = zoom;
+        int used = Choose(body, limit);
+        int off = S(BLEED), gap = Gap, w = cardW, h = cardH;
+        if (cols != oldCols || Pitch != oldPitch) scroll.Jump(first / cols * Pitch);
+        bool resized = false, follow = live && cols == oldCols;
         for (int i = 0; i < items.Count; i++) {
             Item it = items[i];
             var r = new Rectangle(off + i % cols * (w + gap), off + i / cols * (h + gap), w, h);
-            if (r.Size != it.Rect.Size) { it.Drop(); resized = true; }
+            if (r.Size != it.Rect.Size || zoom != oldZoom) { it.Drop(); resized = true; }
             it.Rect = r;
             if (it.Show.Target == 0) {   // 처음 나타나는 카드
                 it.X.Jump(r.X); it.Y.Jump(r.Y + S(18)); it.W.Jump(w); it.H.Jump(h);
@@ -2625,8 +2687,9 @@ class CardBoard : UiControl {
             it.X.Target = r.X; it.Y.Target = r.Y; it.W.Target = w; it.H.Target = h;
         }
         if (resized) painter.ClearSized();
-        contentH = items.Count == 0 ? 0 : items[items.Count - 1].Rect.Bottom + off;
+        contentH += off * 2;
         Animate();
+        return used;
     }
 
     // 크기 조절이 끝나면 빠르게 그린 사진을 제대로 다시 그린다
@@ -2646,15 +2709,23 @@ class CardBoard : UiControl {
     }
 
     public void ScrollTo(int y) {
-        float v = Math.Max(0, Math.Min(y, contentH - Height));
+        int page = Math.Max(1, Pitch);           // 줄 단위로 멈춰 카드가 잘리지 않게 한다 (Scroll snapping)
+        float v = Math.Max(0, Math.Min((int)Math.Round(y / (double)page) * page, contentH - Height));
         if (v == scroll.Target) return;
         scroll.Target = v;
         Animate();
     }
 
+    public void Wheel(int delta) {
+        wheel += delta;
+        int notch = wheel / 120;
+        wheel -= notch * 120;
+        if (notch != 0) ScrollTo((int)scroll.Target - notch * Pitch * (Rows ? 2 : 1));
+    }
+
     // 1초마다: 남은 시간이 보이는 카드만 다시 그린다
     public void Tick(DateTime now) {
-        if (view == ViewMode.List || view == ViewMode.Classic) return;   // 남은 시간을 보여주지 않음
+        if (Rows) return;   // 남은 시간을 보여주지 않음
         foreach (Item it in items) {
             if (!it.Info.LiveSub) continue;
             it.Info = DDayCalc.Compute(it.Ev, now);
@@ -2722,14 +2793,14 @@ class CardBoard : UiControl {
         it.Face = new Bitmap(it.Rect.Width, it.Rect.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
         using (var g = Graphics.FromImage(it.Face)) {
             var r = new Rectangle(0, 0, it.Rect.Width, it.Rect.Height);
-            if (view == ViewMode.List || view == ViewMode.Classic) painter.Row(g, r, it.Ev, it.Info, Look, k, view == ViewMode.List);
-            else painter.Card(g, r, it.Ev, it.Info, Look, k, view, null);
+            if (Rows) painter.Row(g, r, it.Ev, it.Info, Look, k * zoom);
+            else painter.Card(g, r, it.Ev, it.Info, Look, k * zoom, view, null);
         }
         return it.Face;
     }
 
     protected override void Draw(Graphics g) {
-        bool rows = view == ViewMode.List || view == ViewMode.Classic;
+        bool rows = Rows;
         // 가리킨 카드는 이웃 위로 커지므로 맨 나중에 그린다
         for (int pass = 0; pass < 2; pass++)
             for (int i = 0; i < items.Count; i++) {
@@ -2742,7 +2813,7 @@ class CardBoard : UiControl {
                     Ui.Plate(g, new RectangleF(r.X, r.Y + 1, r.Width - 1, r.Height - 3), 14 * k, Ui.Fade(Look.Fill, it.Lift.X));
                 // 다 커진 카드는 그림을 늘리지 않고 그 크기로 새로 그려 글자가 흐려지지 않게 한다
                 if (!rows && a >= 1 && it.Lift.X == 1 && it.W.X == it.Rect.Width && it.H.X == it.Rect.Height) {
-                    painter.Card(g, Rectangle.Round(r), it.Ev, it.Info, Look, k * r.Width / it.Rect.Width, view, null);
+                    painter.Card(g, Rectangle.Round(r), it.Ev, it.Info, Look, k * zoom * r.Width / it.Rect.Width, view, null);
                     continue;
                 }
                 Bitmap f = FaceOf(it);
@@ -3538,7 +3609,7 @@ class EventEditorForm : PopupForm {
 
 // ── 설정 창 ──────────────────────────────────────────────────
 class SettingsForm : PopupForm {
-    const int ROW_H = 44;
+    const int ROW_H = 39;
     int bandY;                       // 설정과 앱 정보를 나누는 회색 띠 위치
 
     public SettingsForm(DDayForm parent, int curOpacity, bool curTopMost, bool curSort, bool curToTray, ColorMode curMode, Look look, string exePath)
@@ -3547,15 +3618,15 @@ class SettingsForm : PopupForm {
         bool light = look.Light;
 
         AddText("테마 색", 14.5f, FontStyle.Regular, Tone.Main, PX, y, 90, ROW_H);
-        var color = Put(new SwatchRow(look.ThemeKey, false), PX + w - 245, y + 2, 245, 40);
-        y += ROW_H + 4;
+        var color = Put(new SwatchRow(look.ThemeKey, false), PX + w - 245, y, 245, 40);
+        y += ROW_H + 5;
 
         // 순서는 ColorMode와 같다 (다크, 라이트, 자동)
         AddText("화면 모드", 14.5f, FontStyle.Regular, Tone.Main, PX, y, 90, ROW_H);
-        var mode = Put(new SegmentedControl(new string[] { "다크", "라이트", "자동" }, (int)curMode), PX + w - 210, y + 3, 210, 38);
+        var mode = Put(new SegmentedControl(new string[] { "다크", "라이트", "자동" }, (int)curMode), PX + w - 210, y + 1, 210, 36);
         y += ROW_H;
         AddText("자동은 Windows의 밝게, 어둡게를 따라가요", 12, FontStyle.Regular, Tone.Sub, PX, y - 2, w, 20).Align = StringAlignment.Far;
-        y += 24;
+        y += 21;
 
         // 고르는 즉시 이 창의 색으로 미리 보여준다 (Live preview)
         EventHandler preview = delegate {
@@ -3568,13 +3639,14 @@ class SettingsForm : PopupForm {
         AddText("투명도", 14.5f, FontStyle.Regular, Tone.Main, PX, y, 90, ROW_H);
         var pct = AddText(curOpacity + "%", 14, FontStyle.Bold, Tone.Main, PX + w - 48, y, 48, ROW_H);
         pct.Align = StringAlignment.Far;
-        var opacity = Put(new Slider(40, 100, curOpacity), PX + w - 210, y + 10, 154, 24);
+        var opacity = Put(new Slider(40, 100, curOpacity), PX + w - 210, y + 8, 154, 24);
         opacity.Changed += delegate { pct.Text = opacity.Value + "%"; };
         y += ROW_H;
 
+        ToggleSwitch bar  = AddToggle("작업 표시줄에도 표시", parent.OnTaskbar, ref y);
         ToggleSwitch auto = AddToggle("Windows 시작할 때 자동 실행", AutoStart.IsEnabled(), ref y);
         AddText("× 버튼을 누르면", 14.5f, FontStyle.Regular, Tone.Main, PX, y, 130, ROW_H);
-        var close = Put(new SegmentedControl(new string[] { "완전 종료", "백그라운드 유지" }, curToTray ? 1 : 0), PX + w - 220, y + 3, 220, 38);
+        var close = Put(new SegmentedControl(new string[] { "완전 종료", "백그라운드 유지" }, curToTray ? 1 : 0), PX + w - 220, y + 1, 220, 36);
         y += ROW_H;
         var closeHint = AddText("", 12, FontStyle.Regular, Tone.Sub, PX, y - 2, w, 20);
         closeHint.Align = StringAlignment.Far;
@@ -3583,7 +3655,7 @@ class SettingsForm : PopupForm {
         };
         close.Changed += explain;
         explain(null, EventArgs.Empty);
-        y += 24;
+        y += 21;
         ToggleSwitch top  = AddToggle("항상 위 표시", curTopMost, ref y);
         ToggleSwitch sort = AddToggle("날짜순 정렬", curSort,    ref y);
         auto.Toggled += delegate {
@@ -3614,6 +3686,7 @@ class SettingsForm : PopupForm {
         y += 24 + 18;
 
         apply = delegate {
+            parent.OnTaskbar = bar.On;
             parent.ApplySettings(color.Key, opacity.Value, top.On, sort.On, close.Selected == 1, (ColorMode)mode.Selected);
             Close();
         };
@@ -3626,7 +3699,7 @@ class SettingsForm : PopupForm {
 
     ToggleSwitch AddToggle(string label, bool on, ref float y) {
         AddText(label, 14.5f, FontStyle.Regular, Tone.Main, PX, y, FW - PX * 2 - 60, ROW_H);
-        var t = Put(new ToggleSwitch(on), FW - PX - 50, y + 7, 50, 30);
+        var t = Put(new ToggleSwitch(on), FW - PX - 50, y + 4, 50, 30);
         y += ROW_H;
         return t;
     }
@@ -3697,7 +3770,7 @@ class SingleInstance : IDisposable {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v8.7";
+    public const string VERSION      = "v8.8";
     public const string RELEASE_DATE = "2026.12.24";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string COPYRIGHT    = "© 2026 김민수";
@@ -3788,6 +3861,7 @@ class DDayForm : Form {
     int   opacityPct;
     bool  topMostEnabled;
     bool  sortByDate;
+    bool  onTaskbar = true;     // 작업 표시줄에도 버튼을 둔다. 끄면 System Tray에만 있다
     bool  closeToTray;    // 닫으면 종료하지 않고 System Tray에 남는다 (Background)
     ColorMode colorMode;
     bool  lightMode;      // 지금 라이트 화면인지 (Auto면 Windows를 따라 바뀜)
@@ -3795,8 +3869,8 @@ class DDayForm : Form {
 
     const string ALL_GROUPS = "전체";
     const int    ALARM_HOUR = 9;
-    static readonly string[] ViewNames  = { "기본", "작게", "중간", "크게", "목록" };
-    static readonly string[] ViewGlyphs = { "classic", "small", "medium", "large", "list" };
+    static readonly string[] ViewNames  = { "작은 카드", "중간 카드", "큰 카드", "목록" };
+    static readonly string[] ViewGlyphs = { "small", "medium", "large", "list" };
 
     ViewMode     view        = ViewMode.Small;
     string       groupFilter = "";                    // "" = 전체
@@ -3821,8 +3895,6 @@ class DDayForm : Form {
     Rectangle resizeBounds;
     bool      maximized;              // 모니터 작업 영역을 꽉 채움 (직접 정한 크기는 custom에 그대로 남는다)
     Point     restoreAt;              // 최대화 전 위치
-    bool      settling;               // 가로로 끌고 놓은 뒤 높이를 내용에 맞추는 중
-    readonly Spring settle = new Spring(0, 260, 32);
 
     // 화면 요소. 한 번만 만들고, 바뀔 때는 값과 위치만 고친다
     readonly ChipButton chip    = new ChipButton { Px=16, Arrow=true, Flat=true, TabStop=false };
@@ -3844,7 +3916,6 @@ class DDayForm : Form {
 
         frame           = new WindowFrame(this);
         FormBorderStyle = FormBorderStyle.None;
-        ShowInTaskbar   = false;      // 작업 표시줄 대신 System Tray에 아이콘을 둔다
         StartPosition   = FormStartPosition.Manual;
         Text            = AppInfo.NAME;
         SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint, true);
@@ -3877,7 +3948,7 @@ class DDayForm : Form {
         toolbar.MouseUp += ChildMouseUp;
         Controls.Add(toolbar);
 
-        caption.Minimize       += Hide;       // 작업 표시줄 버튼이 없는 창이라 System Tray로 내려간다
+        caption.Minimize       += MinimizeWidget;
         caption.ToggleMaximize += ToggleMaximize;
         caption.CloseWindow    += Close;
         Controls.Add(caption);
@@ -3943,7 +4014,39 @@ class DDayForm : Form {
         base.Dispose(disposing);
     }
 
-    protected override CreateParams CreateParams { get { return Native.HideFromTaskbar(base.CreateParams); } }
+    protected override CreateParams CreateParams {
+        get {
+            var cp = base.CreateParams;
+            if (!onTaskbar) return Native.HideFromTaskbar(cp);
+            cp.Style |= 0x20000 | 0x80000;      // WS_MINIMIZEBOX, WS_SYSMENU: 작업 표시줄 버튼으로 접고 닫을 수 있게
+            return cp;
+        }
+    }
+
+    public bool OnTaskbar { get { return onTaskbar; } set { onTaskbar = value; } }
+
+    // 설정을 창에 반영한다. 창 핸들을 새로 만드는 일이라 하위 창이 다 닫힌 뒤에 부른다
+    void ApplyTaskbar() {
+        if (ShowInTaskbar == onTaskbar) return;
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+        ShowInTaskbar = onTaskbar;
+        Native.RoundCorners(this, Corner);
+        Native.RedrawNow(this);
+    }
+
+    // 작업 표시줄에 있으면 거기로 접고, 아니면 System Tray로 내려간다
+    void MinimizeWidget() {
+        if (onTaskbar) WindowState = FormWindowState.Minimized; else Hide();
+    }
+
+    bool late;       // 접혀 있는 동안 배치가 바뀌었음
+    protected override void OnResize(EventArgs e) {
+        base.OnResize(e);
+        if (!late || WindowState == FormWindowState.Minimized) return;
+        late = false;
+        BeginInvoke((MethodInvoker)Arrange);
+    }
+
     protected override void WndProc(ref Message m) { if (frame == null || !frame.Erase(ref m)) base.WndProc(ref m); }
 
     // 화면에 실제로 쓰는 배율. 세로 모니터에서 크게 키워도 버튼이 화면 밖으로 나가지 않게 막는다
@@ -3963,10 +4066,11 @@ class DDayForm : Form {
         topMostEnabled = false;
         sortByDate     = true;
         closeToTray    = false;
+        onTaskbar      = true;
         colorMode      = File.Exists(settingsFile) ? ColorMode.Dark : ColorMode.Auto;
         scale          = 1.0f;
-        // 예전 버전에서 올라온 설정에는 view가 없다 → 쓰던 화면 그대로
-        view           = File.Exists(settingsFile) ? ViewMode.Classic : ViewMode.Small;
+        // v6.5까지는 줄로 늘어놓은 화면뿐이라 설정에 view가 없다 → 가장 비슷한 목록
+        view           = File.Exists(settingsFile) ? ViewMode.List : ViewMode.Small;
 
         if (File.Exists(settingsFile)) {
             try {
@@ -3990,6 +4094,10 @@ class DDayForm : Form {
                         bool b;
                         if (bool.TryParse(l.Substring(12).Trim(), out b)) closeToTray = b;
                     }
+                    if (l.StartsWith("taskbar=")) {
+                        bool b;
+                        if (bool.TryParse(l.Substring(8).Trim(), out b)) onTaskbar = b;
+                    }
                     if (l.StartsWith("mode=")) {
                         ColorMode v;
                         if (Enum.TryParse<ColorMode>(l.Substring(5).Trim(), true, out v) &&
@@ -4001,6 +4109,7 @@ class DDayForm : Form {
                             scale = ClampScale(v / 100f);
                     }
                     if (l.StartsWith("view=")) {
+                        // v8.7까지 있던 '기본'(classic)은 목록으로 합쳤다. 알 수 없는 값이라 위에서 정한 목록이 남는다
                         ViewMode v;
                         if (Enum.TryParse<ViewMode>(l.Substring(5).Trim(), true, out v) &&
                             Enum.IsDefined(typeof(ViewMode), v)) view = v;
@@ -4037,6 +4146,7 @@ class DDayForm : Form {
         look      = new Look(Themes.Get(themeKey, lightMode), lightMode);
         Opacity   = opacityPct / 100.0;
         TopMost   = topMostEnabled;
+        ShowInTaskbar = onTaskbar;
     }
 
     void SaveSettings() {
@@ -4047,6 +4157,7 @@ class DDayForm : Form {
                 "topmost=" + topMostEnabled.ToString().ToLower() + "\r\n" +
                 "sort="    + sortByDate.ToString().ToLower() + "\r\n" +
                 "closetotray=" + closeToTray.ToString().ToLower() + "\r\n" +
+                "taskbar=" + onTaskbar.ToString().ToLower() + "\r\n" +
                 "mode="    + colorMode.ToString().ToLower() + "\r\n" +
                 "scale="   + (int)Math.Round(scale * 100) + "\r\n" +
                 "view="    + view.ToString().ToLower() + "\r\n" +
@@ -4135,13 +4246,13 @@ class DDayForm : Form {
     }
 
     void SavePos() {
-        Point p = maximized ? restoreAt : Location;
+        Point p = maximized ? restoreAt : WindowState == FormWindowState.Minimized ? RestoreBounds.Location : Location;
         try { File.WriteAllText(posFile, p.X + "," + p.Y); } catch {}
     }
 
     // 모니터 분리·해상도 변경으로 화면 밖에 남으면 가장 가까운 모니터 안으로 이동
     void EnsureOnScreen() {
-        if (IsDisposed || IsReachable(Bounds)) return;
+        if (IsDisposed || WindowState == FormWindowState.Minimized || IsReachable(Bounds)) return;
         var wa = Screen.FromRectangle(Bounds).WorkingArea;
         int x = Math.Max(wa.Left, Math.Min(Left, wa.Right  - Width));
         int y = Math.Max(wa.Top,  Math.Min(Top,  wa.Bottom - Height));
@@ -4181,7 +4292,6 @@ class DDayForm : Form {
     }
 
     void ToggleMaximize() {
-        settling = false;
         if (!maximized) restoreAt = Location;
         maximized = !maximized;
         Arrange();
@@ -4209,7 +4319,7 @@ class DDayForm : Form {
             SetScale((float)Math.Round((scale + Math.Sign(e.Delta) * 0.05f) * 20f) / 20f);
             return;
         }
-        board.ScrollTo(board.Scroll - e.Delta * S(80) / 120);
+        board.Wheel(e.Delta);
         base.OnMouseWheel(e);
     }
 
@@ -4217,7 +4327,6 @@ class DDayForm : Form {
         if (e.Button != MouseButtons.Left) return;
         int edge = EdgeAt(e.Location);
         if (edge != 0) {
-            settling     = false;
             resizing     = edge;
             resizeStart  = Cursor.Position;
             resizeBounds = Bounds;
@@ -4239,9 +4348,7 @@ class DDayForm : Form {
         int w = b.Width  + ((resizing & EDGE_R) != 0 ? dx : (resizing & EDGE_L) != 0 ? -dx : 0);
         int h = b.Height + ((resizing & EDGE_B) != 0 ? dy : (resizing & EDGE_T) != 0 ? -dy : 0);
         w = Math.Max(w, min.Width); h = Math.Max(h, min.Height);
-        // 높이를 정한 적이 없으면 가로만 끌 때 높이는 내용을 따라간다 (카드가 커져도 아래가 잘리지 않게)
-        bool autoH = custom.Height == 0 && (resizing & (EDGE_T | EDGE_B)) == 0;
-        var size = new Size((int)Math.Round(w / Ui.Dpi), autoH ? 0 : (int)Math.Round(h / Ui.Dpi));   // 화면 배율과 상관없는 크기로 기억
+        var size = new Size((int)Math.Round(w / Ui.Dpi), (int)Math.Round(h / Ui.Dpi));   // 화면 배율과 상관없는 크기로 기억
         if (size == custom) return;
         custom = size;
         Animator.CatchUp();
@@ -4267,17 +4374,7 @@ class DDayForm : Form {
         Capture  = false;
         Cursor   = Cursors.Default;
         board.EndLive();
-        if (custom.Height == 0 && Animator.Enabled) {
-            settle.Jump(board.Height - S(CardBoard.BLEED) * 2);
-            settling = true;
-            Animator.Run(this, "settle", delegate(float dt) {
-                if (!settling || resizing != 0) return false;
-                settling = settle.Step(dt);
-                Arrange();
-                return settling;
-            });
-            Arrange();       // 목표 높이를 정하고 사진을 제대로 다시 그린다
-        } else Arrange();
+        Arrange();       // 사진을 제대로 다시 그린다
         SaveSettings();
         SavePos();
         EnsureOnScreen();
@@ -4304,6 +4401,7 @@ class DDayForm : Form {
             Native.CenterOnScreenOf(sf, this);
             sf.ShowDialog(this);
         }
+        ApplyTaskbar();
     }
 
     // + 버튼: 키워드를 고른 뒤 작성 화면으로 넘어간다
@@ -4454,6 +4552,7 @@ class DDayForm : Form {
     // ── System Tray (작업 표시줄 오른쪽 알림 영역) ───────────
     // 숨겨져 있거나 다른 창에 가려진 위젯을 앞으로 꺼낸다
     public void ShowWidget() {
+        if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
         Form dialog = OpenDialog();
         if (dialog != null) { dialog.Activate(); return; }
         Show();
@@ -4538,13 +4637,12 @@ class DDayForm : Form {
         SuspendLayout();
         builtDate = DateTime.Today;
         var  events  = LoadEvents();
-        bool classic = view == ViewMode.Classic, rows = classic || view == ViewMode.List;
+        bool rows    = view == ViewMode.List;
 
         BackColor = rows ? look.Surface : look.Bg;     // 줄 보기는 창 전체가 한 장의 카드
         foreach (Control c in Controls) { var u = c as UiControl; if (u != null) u.Look = look; }
 
-        chip.Text = groupFilter.Length > 0 ? groupFilter : classic ? "D-DAY" : ALL_GROUPS;
-        chip.Tag  = classic ? (object)look.Ac : null;
+        chip.Text = groupFilter.Length > 0 ? groupFilter : ALL_GROUPS;
         chip.Px   = 17 * Fit;
         toolbar.Items[0].Glyph = ViewGlyphs[(int)view];
         BuildTray();
@@ -4563,7 +4661,7 @@ class DDayForm : Form {
         // 내용에 맞춘 너비: 카드 2장, 푸터, 줄 보기면 가장 긴 이름 기준
         float footer = Ui.Measure(clockLbl.Text, clockLbl.Px, FontStyle.Regular) + Ui.Measure(creditLbl.Text, creditLbl.Px, FontStyle.Regular);
         autoWidth = Math.Max(S(330), (int)footer + S(20));
-        if (rows) autoWidth = Math.Max(autoWidth, CardPainter.RowWidth(events, Fit * Ui.Dpi, !classic));
+        if (rows) autoWidth = Math.Max(autoWidth, CardPainter.RowWidth(events, Fit * Ui.Dpi));
 
         Arrange();
         ResumeLayout(false);
@@ -4573,11 +4671,13 @@ class DDayForm : Form {
     int ButtonsWidth { get { return S(33) * toolbar.Items.Count; } }
 
     Size MinSize() {
-        return new Size(ButtonsWidth + S(96) + S(18) * 2, S(62 + TITLE_H) + S(100) + S(46));
+        // 작은 카드 두 장이 나란히 들어가는 너비, 카드 한 줄이 온전히 보이는 높이
+        return new Size(Math.Max(ButtonsWidth + S(96), S(292)) + S(18) * 2, S(62 + TITLE_H) + board.MinBody + S(46));
     }
 
     // 창 크기에 맞춰 요소를 배치한다 (Layout)
     void Arrange() {
+        if (WindowState == FormWindowState.Minimized) { late = true; return; }     // 다시 펼 때 배치한다
         SuspendLayout();
         var wa = IsHandleCreated ? Screen.FromControl(this).WorkingArea : Screen.PrimaryScreen.WorkingArea;
         Size min = MinSize();
@@ -4586,20 +4686,10 @@ class DDayForm : Form {
                 : Math.Max(min.Width, Math.Min(Ui.Px(custom.Width), wa.Width)) - PX * 2;
         int bleed = S(CardBoard.BLEED), boardW = CW + bleed + S(CardBoard.GUTTER);   // 카드가 커지거나 떠오를 자리만큼 넓게
 
-        board.Relayout(boardW, resizing != 0);
-        int bodyH;
-        if (maximized)
-            bodyH = wa.Height - top - foot;
-        else if (custom.Height > 0)
-            bodyH = Math.Max(min.Height, Math.Min(Ui.Px(custom.Height), wa.Height)) - top - foot;
-        else if (resizing != 0)       // 가로만 끄는 동안 높이가 널뛰지 않게 두고, 놓으면 내용에 맞춘다
-            bodyH = Math.Max(min.Height, resizeBounds.Height) - top - foot;
-        else if (empty)
-            bodyH = S(90);
-        else
-            bodyH = Math.Min(board.ContentHeight, Math.Max(S(120), Math.Min(board.PreferredMaxHeight, wa.Height - S(120 + TITLE_H)))) - bleed * 2;
-
-        if (settling) { settle.Target = bodyH; bodyH = (int)Math.Round(settle.X); }
+        int bodyH = maximized ? wa.Height : custom.Height > 0 ? Math.Max(min.Height, Math.Min(Ui.Px(custom.Height), wa.Height)) : 0;
+        if (bodyH > 0) bodyH -= top + foot;            // 0 = 내용에 맞춤
+        int fit = board.Relayout(boardW, bodyH, wa.Height - top - foot - S(40), resizing != 0);
+        if (bodyH == 0) bodyH = empty ? S(90) : fit;
 
         // 끄는 중이면 반대쪽 가장자리를 제자리에 둔다
         int   W  = CW + PX * 2, H = top + bodyH + foot;
@@ -4621,7 +4711,7 @@ class DDayForm : Form {
         chip.Height = S(33);         // 너비 계산이 높이를 쓰므로 먼저 정한다
         chip.SetBounds(PX + S(4), bar, chip.FitWidth(x - PX - S(6)), chip.Height);
 
-        board.SetBounds(PX - bleed, top - bleed, boardW, bodyH + bleed * 2);
+        board.SetBounds(PX - bleed, top - bleed, boardW, Math.Min(bodyH, board.BodyHeight) + bleed * 2);
         board.ScrollTo(board.Scroll);   // 일정이 줄거나 창이 커졌을 때 범위 안으로
         emptyLbl.SetBounds(PX, top, CW, bodyH);
 
@@ -4636,7 +4726,7 @@ class DDayForm : Form {
         Native.RoundCorners(this, Corner);
         ResumeLayout(false);
         if (whole) frame.Present(); else Native.RedrawNow(this);
-        if (resizing == 0 && !settling) frame.Release();      // 화면만 한 메모리라 다 쓰면 돌려준다
+        if (resizing == 0) frame.Release();      // 화면만 한 메모리라 다 쓰면 돌려준다
     }
 
     int Corner { get { return maximized ? 0 : S(22); } }
