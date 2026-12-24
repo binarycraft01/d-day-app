@@ -14,39 +14,31 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("8.9.0.0")]
+[assembly: AssemblyVersion("9.0.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
-// 배경/텍스트는 모든 테마 공통 뉴트럴, 테마색은 포인트(accent) 전용
 struct ColorTheme {
     public string Key, Label;
-    public Color cBg, cSurface, cRaw, cAc, cTx, cSub, cFaint;
+    public Color  Raw;         // 원래 색. 밝음과 어두움에 맞춘 색은 Look이 만든다
 }
 
 static class Themes {
-    // 강조색 최소 명도대비 (WCAG 큰 글씨 기준 3:1 + 여유)
-    const float MIN_CONTRAST = 3.1f;
+    public const string BASIC = "basic";      // 색을 고르지 않은 상태: 밝으면 흰 바탕, 어두우면 검정 바탕
 
-    static ColorTheme Mk(string key, string label, Color accent) {
-        return new ColorTheme {
-            Key=key, Label=label, cRaw=accent, cAc=accent,
-            // 다크 모드 무채색
-            cBg      = Color.FromArgb(16, 17, 21),
-            cSurface = Color.FromArgb(32, 33, 40),
-            cTx      = Color.FromArgb(242, 243, 247),
-            cSub     = Color.FromArgb(158, 160, 172),
-            cFaint   = Color.FromArgb(98, 100, 112)
-        };
+    static ColorTheme Mk(string key, string label, int r, int g, int b) {
+        return new ColorTheme { Key=key, Label=label, Raw=Color.FromArgb(r, g, b) };
     }
+    static readonly ColorTheme Basic = Mk(BASIC, "기본", 49, 130, 246);
 
+    // 창 테마와 일정마다 고르는 색이 같이 쓴다
     public static readonly ColorTheme[] All = new ColorTheme[] {
-        Mk("red",    "빨강", Color.FromArgb(244,  78,  92)),
-        Mk("orange", "주황", Color.FromArgb(240, 115,   0)),
-        Mk("yellow", "노랑", Color.FromArgb(255, 190,  40)),
-        Mk("green",  "초록", Color.FromArgb(  0, 170, 100)),
-        Mk("blue",   "파랑", Color.FromArgb( 49, 130, 246)),
-        Mk("indigo", "남색", Color.FromArgb( 97,  94, 240)),
-        Mk("violet", "보라", Color.FromArgb(164,  92, 246)),
+        Mk("red",    "빨강", 244,  78,  92),
+        Mk("orange", "주황", 240, 115,   0),
+        Mk("yellow", "노랑", 255, 190,  40),
+        Mk("green",  "초록",   0, 170, 100),
+        Mk("blue",   "파랑",  49, 130, 246),
+        Mk("indigo", "남색",  97,  94, 240),
+        Mk("violet", "보라", 164,  92, 246),
     };
 
     public static bool IsValidKey(string key) {
@@ -55,52 +47,63 @@ static class Themes {
         return false;
     }
 
-    public static string LabelOf(string key) {
-        foreach (var c in All) if (c.Key == key) return c.Label;
-        return "기본";
-    }
-
-    public static ColorTheme Get(string key) { return Get(key, false); }
-
-    public static ColorTheme Get(string key, bool light) {
-        ColorTheme t = All[4];
-        foreach (var c in All) if (c.Key == key) { t = c; break; }
-        if (light) {
-            t.cBg      = Color.FromArgb(242, 244, 246);
-            t.cSurface = Color.White;
-            t.cTx      = Color.FromArgb(25, 31, 40);
-            t.cSub     = Color.FromArgb(107, 118, 132);
-            t.cFaint   = Color.FromArgb(176, 184, 193);
-        }
-        // 강조색은 카드 면 위에서 읽힐 만큼만 어둡게(라이트) 또는 밝게(다크) 바꾼다
-        t.cAc = Ui.EnsureContrast(t.cAc, t.cSurface, MIN_CONTRAST);
-        return t;
+    // 없는 이름이면 기본
+    public static ColorTheme Get(string key) {
+        foreach (var c in All) if (c.Key == key) return c;
+        return Basic;
     }
 }
 
 // ── 색 묶음 (Design token) ───────────────────────────────────
-// 화면은 무채색으로 두고 색은 강조할 곳 하나에만 쓴다
+// 기본 테마는 흰색과 검정 바탕에 강조색 하나만 쓴다. 색 테마는 창 전체를 그 색으로 물들이되
+// 밝을 때는 연하게, 어두울 때는 채도(Saturation)와 명도(Lightness)를 낮춰 눈이 편하게 한다
 class Look {
     public readonly bool   Light;
     public readonly string ThemeKey;
-    public readonly Color  Bg, Surface, Popup;   // 창 바탕, 그 위의 면(카드, 하위 창), 맨 위에 뜨는 면(메뉴, 달력)
-    public readonly Color  Tx, Sub, Faint, Ac;   // 글자 세 단계와 강조색
-    public readonly Color  Fill, FillHover;      // 버튼과 입력 칸 (반투명이라 어느 면 위에서든 어울린다)
+    public readonly Color  Bg, Surface, Card, Popup;   // 창 바탕, 하위 창, 카드, 맨 위에 뜨는 면(메뉴, 달력)
+    public readonly Color  Tx, Sub, Faint, Ac;         // 글자 세 단계와 강조색
+    public readonly Color  Fill, FillHover;            // 버튼과 입력 칸 (반투명이라 어느 면 위에서든 어울린다)
     public readonly Color  Line, Red;
 
-    public Look(ColorTheme t, bool light) {
+    public Look(string key, bool light) {
+        ColorTheme t = Themes.Get(key);
         Light = light; ThemeKey = t.Key;
-        Bg = t.cBg; Surface = t.cSurface; Tx = t.cTx; Sub = t.cSub; Faint = t.cFaint; Ac = t.cAc;
-        Popup     = light ? Color.White : Color.FromArgb(44, 45, 54);
-        Fill      = light ? Color.FromArgb(15, 2, 32, 71)  : Color.FromArgb(24, 217, 217, 255);
-        FillHover = light ? Color.FromArgb(28, 2, 32, 71)  : Color.FromArgb(44, 217, 217, 255);
-        Line      = light ? Color.FromArgb(22, 2, 32, 71)  : Color.FromArgb(26, 217, 217, 255);
-        Red       = light ? Color.FromArgb(240, 68, 82)    : Color.FromArgb(255, 102, 112);
+        bool  plain = t.Key == Themes.BASIC;
+        Color c = t.Raw, white = Color.White;
+        float h = c.GetHue();
+        if (light) {
+            Bg      = plain ? white : Ui.Blend(white, c, 0.17f);
+            Surface = plain ? white : Ui.Blend(white, c, 0.05f);
+            Card    = plain ? Color.FromArgb(243, 244, 246) : white;
+            Popup   = white;
+            Tx      = Color.FromArgb(25, 31, 40);
+            Sub     = Ui.EnsureContrast(Color.FromArgb(107, 118, 132), plain ? Card : Bg, 4.2f);
+            Faint   = Ui.EnsureContrast(Color.FromArgb(176, 184, 193), plain ? Card : Bg, 2.0f);
+        } else {
+            Bg      = plain ? Color.Black                : Ui.Hsl(h, 0.44f, 0.125f);
+            Surface = plain ? Color.FromArgb(24, 24, 27) : Ui.Hsl(h, 0.34f, 0.145f);
+            Card    = plain ? Color.FromArgb(28, 28, 32) : Ui.Hsl(h, 0.34f, 0.19f);
+            Popup   = plain ? Color.FromArgb(40, 40, 45) : Ui.Hsl(h, 0.28f, 0.215f);
+            Tx      = plain ? Color.FromArgb(232, 233, 237) : Ui.Hsl(h, 0.16f, 0.88f);
+            Sub     = Ui.EnsureContrast(plain ? Color.FromArgb(158, 160, 170) : Ui.Hsl(h, 0.10f, 0.66f), Card, 4.5f);
+            Faint   = Ui.EnsureContrast(plain ? Color.FromArgb(98, 100, 110)  : Ui.Hsl(h, 0.10f, 0.42f), Card, 2.2f);
+        }
+        Color ink = light ? Color.FromArgb(2, 32, 71) : Color.FromArgb(225, 225, 245);
+        Fill      = Color.FromArgb(light ? 15 : 24, ink);
+        FillHover = Color.FromArgb(light ? 28 : 44, ink);
+        Line      = Color.FromArgb(light ? 22 : 26, ink);
+        Red       = light ? Color.FromArgb(240, 68, 82) : Color.FromArgb(235, 108, 114);
+        Ac        = Ui.EnsureContrast(Paint(""), light ? Bg : Popup, light ? 3.1f : 4f);
     }
-    // 일정에 지정한 색. 지정하지 않았으면 테마 강조색
-    // Tint = 글자용(읽히게 조정한 색), Paint = 면을 채우는 원래 색
-    public Color Tint(string key)  { return key.Length == 0 ? Ac : Themes.Get(key, Light).cAc; }
-    public Color Paint(string key) { return Themes.Get(key.Length == 0 ? ThemeKey : key).cRaw; }
+
+    // 일정에 지정한 색. 지정하지 않았으면 테마 색
+    // Paint = 면을 채우는 색, Tint = 카드 위의 글자용 (읽히게 조정한 색)
+    public Color Paint(string key) {
+        Color c = Themes.Get(key.Length == 0 ? ThemeKey : key).Raw;
+        return Light ? c : Ui.Hsl(c.GetHue(), c.GetSaturation() * 0.55f, Math.Min(0.47f, c.GetBrightness() * 1.08f));
+    }
+    public Color Tint(string key) { return key.Length == 0 ? Ac : TintOn(key, Card); }
+    public Color TintOn(string key, Color back) { return Ui.EnsureContrast(Paint(key), back, Light ? 3.1f : 4f); }
 }
 
 // ── 공용 그리기 유틸 ─────────────────────────────────────────
@@ -200,6 +203,20 @@ static class Ui {
     }
 
     // ── 색 ────────────────────────────────────────────────
+    // 색상(0~360), 채도, 명도로 색을 만든다 (HSL)
+    public static Color Hsl(float h, float s, float l) {
+        float c = (1 - Math.Abs(2 * l - 1)) * s, m = l - c / 2, x = c * (1 - Math.Abs(h / 60 % 2 - 1));
+        float r = 0, g = 0, b = 0;
+        switch ((int)(h / 60) % 6) {
+            case 0: r = c; g = x; break;
+            case 1: r = x; g = c; break;
+            case 2: g = c; b = x; break;
+            case 3: g = x; b = c; break;
+            case 4: r = x; b = c; break;
+            default: r = c; b = x; break;
+        }
+        return Color.FromArgb((int)Math.Round((r + m) * 255), (int)Math.Round((g + m) * 255), (int)Math.Round((b + m) * 255));
+    }
     public static Color Blend(Color a, Color b, float t) {
         return Color.FromArgb(
             (int)(a.R + (b.R - a.R) * t),
@@ -1679,7 +1696,7 @@ class ToggleSwitch : ActionControl {
         Ui.Plate(g, r, r.Height / 2f, Ui.Mix(Ui.Over(Look.FillHover, BackColor), Look.Ac, knob.X));
         float p = Ui.Px(3), d = r.Height - p * 2, w = d * (1 + 0.22f * PressAnim.X);   // 누르고 있으면 옆으로 늘어난다
         float x = p + (r.Width - p * 2 - w) * Math.Max(-0.05f, Math.Min(1.05f, knob.X));
-        Ui.Plate(g, new RectangleF(x, p, w, d), d / 2f, Color.White);
+        Ui.Plate(g, new RectangleF(x, p, w, d), d / 2f, Look.Light ? Color.White : Look.Tx);
         if (ShowFocus) Ui.Outline(g, r, r.Height / 2f, Look.Tx, Ui.Px(1.5f));
     }
 }
@@ -1693,7 +1710,7 @@ class SegmentedControl : ChoiceControl {
         float rad = Ui.Px(12), p = Ui.Px(3), c = (r.Width - p * 2) / names.Length;
         Ui.Plate(g, r, rad, Look.Fill);
         if (ShowFocus) Ui.Outline(g, r, rad, Look.Ac, Ui.Px(1.5f));
-        Ui.Plate(g, new RectangleF(p + Thumb.X * c, p, c, r.Height - p * 2), rad - p, Look.Light ? Color.White : Color.FromArgb(78, 78, 90));
+        Ui.Plate(g, new RectangleF(p + Thumb.X * c, p, c, r.Height - p * 2), rad - p, Look.Light ? Color.White : Ui.Blend(Look.Popup, Color.White, 0.15f));
         for (int i = 0; i < names.Length; i++)
             Ui.Text(g, names[i], 13.5f, i == Sel ? FontStyle.Bold : FontStyle.Regular, i == Sel ? Look.Tx : Look.Sub,
                     new RectangleF(p + i * c, 0, c, Height), StringAlignment.Center, true);
@@ -1732,7 +1749,7 @@ class Slider : ActionControl {
         float d = Height * (0.72f + 0.08f * HoverAnim.X + 0.12f * PressAnim.X);
         Ui.Plate(g, new RectangleF(x - d / 2, (Height - d) / 2f, d, d), d / 2, Look.Ac);
         d -= Ui.Px(5);
-        Ui.Plate(g, new RectangleF(x - d / 2, (Height - d) / 2f, d, d), d / 2, Color.White);
+        Ui.Plate(g, new RectangleF(x - d / 2, (Height - d) / 2f, d, d), d / 2, Look.Light ? Color.White : Look.Tx);
         if (ShowFocus) Ui.Outline(g, new RectangleF(0, 0, Width - 1, Height - 1), Height / 2f, Look.Line, Ui.Px(1));
     }
 }
@@ -1740,10 +1757,9 @@ class Slider : ActionControl {
 // ── 색 고르는 줄 (Color swatch) ──────────────────────────────
 class SwatchRow : ChoiceControl {
     readonly string[] keys;
-    // withTheme = 첫 칸에 '테마 색을 따름'을 넣는다
-    public SwatchRow(string key, bool withTheme) {
-        var l = new List<string>();
-        if (withTheme) l.Add("");
+    // first = 첫 칸의 값. ""이면 테마 색을 따름, Themes.BASIC이면 흰색과 검정
+    public SwatchRow(string key, string first) {
+        var l = new List<string> { first };
         foreach (ColorTheme t in Themes.All) l.Add(t.Key);
         keys = l.ToArray();
         Init(keys.Length, Math.Max(0, Array.IndexOf(keys, key)));
@@ -1752,9 +1768,15 @@ class SwatchRow : ChoiceControl {
     protected override void Draw(Graphics g) {
         float c = Width / (float)keys.Length, d = Math.Min(c, Height) - Ui.Px(11), o = d + Ui.Px(8);
         Ui.Outline(g, new RectangleF((Thumb.X + 0.5f) * c - o / 2, (Height - o) / 2f, o, o), o / 2,
-                   ShowFocus ? Look.Tx : keys[Sel].Length == 0 ? Look.Sub : Look.Paint(keys[Sel]), Ui.Px(2));
+                   ShowFocus ? Look.Tx : Sel == 0 ? Look.Sub : Look.Paint(keys[Sel]), Ui.Px(2));
         for (int i = 0; i < keys.Length; i++) {
             var r = new RectangleF((i + 0.5f) * c - d / 2, (Height - d) / 2f, d, d);
+            if (keys[i] == Themes.BASIC) {      // 반은 흰색, 반은 검정
+                using (var br = new SolidBrush(Color.White))                  g.FillPie(br, r.X, r.Y, d, d, 90, 180);
+                using (var br = new SolidBrush(Color.FromArgb(20, 20, 23)))   g.FillPie(br, r.X, r.Y, d, d, 270, 180);
+                Ui.Outline(g, r, d / 2, Look.Sub, Math.Max(1, Ui.Px(1.4f)));
+                continue;
+            }
             Ui.Plate(g, r, d / 2, keys[i].Length == 0 ? Look.FillHover : Look.Paint(keys[i]));
             if (keys[i].Length == 0) Ui.Text(g, "기본", 9.5f, FontStyle.Bold, Look.Sub, r, StringAlignment.Center, true);
         }
@@ -2353,13 +2375,13 @@ class CardPainter : IDisposable {
         float rad = 22 * k, u = k / Ui.Dpi;
         var  face = new RectangleF(r.X, r.Y, r.Width - 1, r.Height - 1);
         bool today = info.Diff == 0 && !info.CountingUp;
-        Color tint = look.Tint(ev.ColorKey), fill = look.Surface;
+        Color tint = look.Tint(ev.ColorKey), fill = look.Card;
         Color name = look.Tx, sub = look.Sub, num = ev.ColorKey.Length > 0 ? tint : look.Tx;
 
         // 색은 급한 순서대로 진해진다: 평소에는 무채색, 7일 안쪽은 옅은 색, 당일은 꽉 찬 색
         if (info.Past)      { name = look.Sub; num = sub = look.Faint; }
         else if (today)     { fill = look.Paint(ev.ColorKey); name = num = Ui.ReadableOn(fill); sub = Color.FromArgb(205, name); }
-        else if (info.Near) { fill = Ui.Blend(look.Surface, tint, look.Light ? 0.10f : 0.20f); num = tint; }
+        else if (info.Near) { fill = Ui.Blend(look.Card, look.Paint(ev.ColorKey), look.Light ? (look.ThemeKey == Themes.BASIC ? 0.14f : 0.30f) : 0.24f); num = look.TintOn(ev.ColorKey, fill); }
 
         Bitmap temp = photo == null ? null : Cover(photo, r.Width, r.Height, false);
         Bitmap bg   = temp ?? Photo(ev.Image, r.Width, r.Height);
@@ -3162,7 +3184,7 @@ class EventForm : PopupForm {
         protected override void Draw(Graphics g) {
             var ev = Owner.ev.Clone();
             if (ev.Name.Trim().Length == 0) ev.Name = "제목";
-            // 창 바탕이 카드와 같은 색이라 한 단계 어두운 면에 올린다
+            // 메인 창에 놓인 모습 그대로 보이게 창 바탕색 위에 올린다
             Ui.Plate(g, new RectangleF(0, 0, Width - 1, Height - 1), Ui.Px(24), Look.Bg);
             int m = Ui.Px(12);
             painter.Card(g, new Rectangle(m, m, Width - m * 2, Height - m * 2), ev, DDayCalc.Compute(ev, DateTime.Now),
@@ -3225,7 +3247,7 @@ class EventForm : PopupForm {
         rPhoto  = MkRow("배경 사진", ref y, PhotoMenu);
 
         AddText("색", 14.5f, FontStyle.Regular, Tone.Main, PX + 4, y, 60, ROW_H);
-        var sw = Put(new SwatchRow(ev.ColorKey, true), PX + w - 280, y + 1, 280, 40);
+        var sw = Put(new SwatchRow(ev.ColorKey, ""), PX + w - 280, y + 1, 280, 40);
         sw.Changed += delegate { ev.ColorKey = sw.Key; preview.Invalidate(); };
         y += ROW_H + 16;
 
@@ -3620,7 +3642,7 @@ class SettingsForm : PopupForm {
         bool light = look.Light;
 
         AddText("테마 색", 14.5f, FontStyle.Regular, Tone.Main, PX, y, 90, ROW_H);
-        var color = Put(new SwatchRow(look.ThemeKey, false), PX + w - 245, y, 245, 40);
+        var color = Put(new SwatchRow(look.ThemeKey, Themes.BASIC), PX + w - 272, y, 272, 40);
         y += ROW_H + 5;
 
         // 순서는 ColorMode와 같다 (다크, 라이트, 자동)
@@ -3633,7 +3655,7 @@ class SettingsForm : PopupForm {
         // 고르는 즉시 이 창의 색으로 미리 보여준다 (Live preview)
         EventHandler preview = delegate {
             light = SystemTheme.IsLight((ColorMode)mode.Selected, light);
-            Restyle(new Look(Themes.Get(color.Key, light), light));
+            Restyle(new Look(color.Key, light));
         };
         color.Changed += preview;
         mode.Changed  += preview;
@@ -3719,7 +3741,7 @@ class SettingsForm : PopupForm {
 
     protected override void OnPaint(PaintEventArgs e) {
         base.OnPaint(e);
-        using (var br = new SolidBrush(look.Bg)) e.Graphics.FillRectangle(br, 0, Ui.Px(bandY), Width, Ui.Px(10));
+        using (var br = new SolidBrush(look.Fill)) e.Graphics.FillRectangle(br, 0, Ui.Px(bandY), Width, Ui.Px(10));
     }
 }
 
@@ -3931,8 +3953,8 @@ class SingleInstance : IDisposable {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v8.9";
-    public const string RELEASE_DATE = "2026.12.24";
+    public const string VERSION      = "v9.0";
+    public const string RELEASE_DATE = "2026.12.25";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string AUTHOR       = "김민수 (GitHub binarycraft01)";
     public const string REASON       = "컴퓨터를 켜면 중요한 일정들 D-day가 나왔으면 좋겠어서 이런거 지원하는 프로그램(유료라도 살 의향이 있었건만...)을 찾았으나 없어서 그냥 만들었음.";
@@ -4224,7 +4246,8 @@ class DDayForm : Form {
 
     // ── 설정 ──────────────────────────────────────────────
     void LoadSettings() {
-        string themeKey = "blue";
+        string themeKey = Themes.BASIC;
+        bool   tinted   = false;      // v9.0부터 저장한 설정인지
         opacityPct     = 93;
         topMostEnabled = false;
         sortByDate     = true;
@@ -4240,6 +4263,7 @@ class DDayForm : Form {
                 foreach (var line in File.ReadAllLines(settingsFile, Encoding.UTF8)) {
                     string l = line.Trim();
                     if (l.StartsWith("theme="))   themeKey = l.Substring(6).Trim();
+                    if (l == "tinted=true")       tinted   = true;
                     if (l.StartsWith("opacity=")) {
                         int v;
                         if (int.TryParse(l.Substring(8).Trim(), out v) && v >= 40 && v <= 100)
@@ -4305,8 +4329,10 @@ class DDayForm : Form {
                 }
             } catch {}
         }
+        // v8.9까지는 고르지 않아도 파랑으로 저장됐고 바탕은 늘 무채색이었다 → 같은 모습인 기본으로 잇는다
+        if (!tinted && themeKey == "blue") themeKey = Themes.BASIC;
         lightMode = SystemTheme.IsLight(colorMode, false);
-        look      = new Look(Themes.Get(themeKey, lightMode), lightMode);
+        look      = new Look(themeKey, lightMode);
         Opacity   = opacityPct / 100.0;
         TopMost   = topMostEnabled;
         ShowInTaskbar = onTaskbar;
@@ -4315,7 +4341,7 @@ class DDayForm : Form {
     void SaveSettings() {
         try {
             File.WriteAllText(settingsFile,
-                "theme="   + look.ThemeKey + "\r\n" +
+                "theme="   + look.ThemeKey + "\r\ntinted=true\r\n" +
                 "opacity=" + opacityPct  + "\r\n" +
                 "topmost=" + topMostEnabled.ToString().ToLower() + "\r\n" +
                 "sort="    + sortByDate.ToString().ToLower() + "\r\n" +
@@ -4336,7 +4362,7 @@ class DDayForm : Form {
     public void ApplySettings(string themeKey, int opacityVal, bool topMost, bool sort, bool toTray, ColorMode mode) {
         colorMode      = mode;
         lightMode      = SystemTheme.IsLight(mode, lightMode);
-        look           = new Look(Themes.Get(themeKey, lightMode), lightMode);
+        look           = new Look(themeKey, lightMode);
         opacityPct     = opacityVal;
         topMostEnabled = topMost;
         sortByDate     = sort;
@@ -4352,7 +4378,7 @@ class DDayForm : Form {
         bool light = SystemTheme.IsLight(colorMode, lightMode);
         if (light == lightMode) return false;
         lightMode = light;
-        look      = new Look(Themes.Get(look.ThemeKey, light), light);
+        look      = new Look(look.ThemeKey, light);
         Build();
         return true;
     }
@@ -4802,7 +4828,7 @@ class DDayForm : Form {
         var  events  = LoadEvents();
         bool rows    = view == ViewMode.List;
 
-        BackColor = rows ? look.Surface : look.Bg;     // 줄 보기는 창 전체가 한 장의 카드
+        BackColor = look.Bg;
         foreach (Control c in Controls) { var u = c as UiControl; if (u != null) u.Look = look; }
 
         chip.Text = groupFilter.Length > 0 ? groupFilter : ALL_GROUPS;
