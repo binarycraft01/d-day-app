@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("9.0.0.0")]
+[assembly: AssemblyVersion("9.1.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 struct ColorTheme {
@@ -103,6 +103,7 @@ class Look {
         return Light ? c : Ui.Hsl(c.GetHue(), c.GetSaturation() * 0.55f, Math.Min(0.47f, c.GetBrightness() * 1.08f));
     }
     public Color Tint(string key) { return key.Length == 0 ? Ac : TintOn(key, Card); }
+    public Color PillOn(string key) { return Ui.Over(Color.FromArgb(Light ? 28 : 52, Paint(key)), Bg); }      // 목록에서 7일 안쪽 일정의 옅은 알약
     public Color TintOn(string key, Color back) { return Ui.EnsureContrast(Paint(key), back, Light ? 3.1f : 4f); }
 }
 
@@ -2445,7 +2446,7 @@ class CardPainter : IDisposable {
     // 목록 보기 한 줄
     public void Row(Graphics g, Rectangle r, DEvent ev, DDayInfo info, Look look, float k) {
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        Color tint = look.Tint(ev.ColorKey), name = look.Tx, date = look.Sub, num = tint;
+        Color name = look.Tx, date = look.Sub, num = look.TintOn(ev.ColorKey, look.Bg);
         if (info.Past) { name = look.Sub; num = date = look.Faint; }
         float pad = 10 * k, ic = 40 * k, numW = 100 * k, u = k / Ui.Dpi, mid = r.Y + r.Height / 2f;
         var b = new RectangleF(r.X + pad, mid - ic / 2f, ic, ic);
@@ -2463,8 +2464,8 @@ class CardPainter : IDisposable {
         } else if (info.Near) {
             float w = Ui.Measure(info.Main, 18 * u, FontStyle.Bold) + 22 * k;
             var pill = new RectangleF(nr.Right - w, mid - 15 * k, w, 30 * k);
-            Ui.Plate(g, pill, pill.Height / 2f, Color.FromArgb(look.Light ? 28 : 52, tint));
-            Ui.Number(g, info.Main, 18 * u, tint, pill, StringAlignment.Center);
+            Ui.Plate(g, pill, pill.Height / 2f, look.PillOn(ev.ColorKey));
+            Ui.Number(g, info.Main, 18 * u, look.TintOn(ev.ColorKey, look.PillOn(ev.ColorKey)), pill, StringAlignment.Center);
         } else Ui.Number(g, info.Main, 20 * u, num, nr, StringAlignment.Far);
     }
 }
@@ -3953,7 +3954,7 @@ class SingleInstance : IDisposable {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v9.0";
+    public const string VERSION      = "v9.1";
     public const string RELEASE_DATE = "2026.12.25";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string AUTHOR       = "김민수 (GitHub binarycraft01)";
