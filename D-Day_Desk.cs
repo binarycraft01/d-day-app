@@ -14,7 +14,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct(AppInfo.NAME)]
 [assembly: AssemblyDescription(AppInfo.TAGLINE)]
 [assembly: AssemblyCopyright(AppInfo.COPYRIGHT)]
-[assembly: AssemblyVersion("9.1.0.0")]
+[assembly: AssemblyVersion("9.2.0.0")]
 
 // ── 테마 정의 ────────────────────────────────────────────────
 struct ColorTheme {
@@ -2302,6 +2302,12 @@ class ScrollPane : UiControl {
             return go;
         });
     }
+    // 키보드로 옮겨 간 컨트롤이 가려져 있으면 보이는 곳까지 넘긴다
+    public void Reveal(Control c) {
+        int pad = Ui.Px(8);
+        if (c.Top - pad < pos.Target) ScrollTo(c.Top - pad);
+        else if (c.Bottom + pad > pos.Target + Height) ScrollTo(c.Bottom + pad - Height);
+    }
     public void ScrollBy(float d) { ScrollTo(pos.Target + d); }
     // 내용을 새로 채운 뒤 맨 위에서 살짝 올라오게 한다
     public void SlideIn() { pos.Jump(0); pos.X = -Ui.Px(18); ScrollTo(0); }
@@ -3007,8 +3013,83 @@ class AlertForm : PopupForm {
     }
 }
 
+// ── 크기를 바꿀 수 있는 하위 창 (Resizable dialog) ───────────
+abstract class ResizableForm : PopupForm {
+    bool ready;
+    protected ResizableForm(string title, int width, Look look) : base(title, width, look) {}
+
+    protected abstract void Arrange(Size size);       // 창 크기에 맞춰 컨트롤을 놓는다
+    protected abstract void Remember(Size size);      // 끌어서 정한 크기 (화면 배율 적용 전)
+
+    // 컨트롤을 다 만든 뒤에 부른다. 크기는 모두 화면 배율 적용 전, custom이 Empty면 기본 크기
+    protected void StartSize(Size normal, Size least, Size custom) {
+        ready = true;
+        var wa = Screen.PrimaryScreen.WorkingArea;
+        Size want = custom.IsEmpty ? normal : custom;
+        MinimumSize = new Size(Ui.Px(least.Width), Ui.Px(least.Height));
+        ClientSize  = new Size(Math.Min(wa.Width, Ui.Px(want.Width)), Math.Min(wa.Height, Ui.Px(want.Height)));
+        Place(ClientSize);
+    }
+
+    // ── 창 크기 조절 (Resize) ─────────────────────────────
+    // 테두리가 없는 창이라, 가장자리에 마우스가 오면 Windows에 테두리라고 알려 준다 (Hit test)
+    protected override void WndProc(ref Message m) {
+        const int WM_NCHITTEST = 0x84, WM_EXITSIZEMOVE = 0x232, WM_WINDOWPOSCHANGING = 0x46;
+        base.WndProc(ref m);
+        // 크기가 바뀌기 직전에 새 크기의 화면을 미리 그려 둔다
+        if (m.Msg == WM_WINDOWPOSCHANGING && ready && Frame.Usable) {
+            int at = IntPtr.Size * 2, flags = Marshal.ReadInt32(m.LParam, at + 16);
+            var size = new Size(Marshal.ReadInt32(m.LParam, at + 8), Marshal.ReadInt32(m.LParam, at + 12));
+            if ((flags & 1) == 0 && size != ClientSize && size.Width > 0) {      // SWP_NOSIZE가 아님
+                Animator.CatchUp();
+                Place(size);
+                Frame.Render(size, delegate(Graphics g) { Ui.Grip(g, size, Ui.Dpi, look.Faint); });
+            }
+        }
+        if (m.Msg == WM_NCHITTEST && (int)m.Result == 1) {
+            long v = m.LParam.ToInt64();
+            m.Result = (IntPtr)HitTest(PointToClient(new Point((short)(v & 0xFFFF), (short)((v >> 16) & 0xFFFF))));
+        }
+        if (m.Msg == WM_EXITSIZEMOVE) { Remember(new Size((int)Math.Round(ClientSize.Width / Ui.Dpi), (int)Math.Round(ClientSize.Height / Ui.Dpi))); Frame.Release(); Native.RedrawNow(this); }
+    }
+
+    // Windows가 정한 번호: 1 안쪽, 10 왼쪽, 11 오른쪽, 12 위, 15 아래, 13과 14와 16과 17 모서리
+    int HitTest(Point p) {
+        int e = Ui.Px(8), corner = Ui.Px(18), w = ClientSize.Width, h = ClientSize.Height;
+        if (p.X >= w - corner && p.Y >= h - corner) return 17;
+        bool l = p.X < e, r = p.X >= w - e, t = p.Y < e, b = p.Y >= h - e;
+        if (!(l || r || t || b)) return 1;
+        bool nl = p.X < corner, nr = p.X >= w - corner, nt = p.Y < corner;
+        if (nt && nl) return 13;
+        if (nt && nr) return 14;
+        if (nl && p.Y >= h - corner) return 16;
+        return l ? 10 : r ? 11 : t ? 12 : 15;
+    }
+
+    protected override void OnResize(EventArgs e) {
+        base.OnResize(e);
+        if (!ready || ClientSize.Width == 0) return;
+        if (placed != ClientSize) Place(ClientSize);
+        Native.RoundCorners(this, Ui.Px(20));
+        if (Frame.Usable) Frame.Present(); else Native.RedrawNow(this);
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);
+        Ui.Grip(e.Graphics, ClientSize, Ui.Dpi, look.Faint);
+    }
+
+    Size placed;      // 지금 배치가 맞춰진 창 크기
+    void Place(Size size) {
+        placed = size;
+        WindowFrame.Moving = Frame.Usable;
+        SuspendLayout();
+        try { Arrange(size); } finally { WindowFrame.Moving = false; ResumeLayout(false); }
+    }
+}
+
 // ── 키워드 고르기 창 (Template picker) ───────────────────────
-class TemplateForm : PopupForm {
+class TemplateForm : ResizableForm {
     // 아이콘과 이름이 있는 칸 하나. Tile = 세로 배치, 아니면 목록 한 줄
     class Cell : ActionControl {
         public EventTemplate T; public bool Tile;
@@ -3036,7 +3117,6 @@ class TemplateForm : PopupForm {
     readonly ScrollPane list;
     readonly List<Cell> tiles = new List<Cell>();
     readonly List<ChipButton> chips = new List<ChipButton>();
-    readonly bool ready;
 
     public TemplateForm(Look look) : base("어떤 날을 추가할까요?", 420, look) {
         foreach (Control c in Controls) if (c is IconButton) closeBtn = (IconButton)c;
@@ -3048,79 +3128,14 @@ class TemplateForm : PopupForm {
             chips.Add(Put(chip, 0, 0, 1, CHIP_H));
         }
         list  = Put(new ScrollPane(), 0, 0, 1, 1);
-        ready = true;
-
-        var wa = Screen.PrimaryScreen.WorkingArea;
-        MinimumSize = new Size(Ui.Px(360), Ui.Px(580));
-        ClientSize  = new Size(Math.Min(wa.Width,  Ui.Px(Custom.IsEmpty ? FW  : Custom.Width)),
-                               Math.Min(wa.Height, Ui.Px(Custom.IsEmpty ? 720 : Custom.Height)));
-        Place(ClientSize);
+        StartSize(new Size(FW, 720), new Size(360, 580), Custom);
         Filter(EventTemplate.Categories[0]);
     }
 
-    // ── 창 크기 조절 (Resize) ─────────────────────────────
-    // 테두리가 없는 창이라, 가장자리에 마우스가 오면 Windows에 테두리라고 알려 준다 (Hit test)
-    protected override void WndProc(ref Message m) {
-        const int WM_NCHITTEST = 0x84, WM_EXITSIZEMOVE = 0x232, WM_WINDOWPOSCHANGING = 0x46;
-        base.WndProc(ref m);
-        // 크기가 바뀌기 직전에 새 크기의 화면을 미리 그려 둔다
-        if (m.Msg == WM_WINDOWPOSCHANGING && ready && Frame.Usable) {
-            int at = IntPtr.Size * 2, flags = Marshal.ReadInt32(m.LParam, at + 16);
-            var size = new Size(Marshal.ReadInt32(m.LParam, at + 8), Marshal.ReadInt32(m.LParam, at + 12));
-            if ((flags & 1) == 0 && size != ClientSize && size.Width > 0) {      // SWP_NOSIZE가 아님
-                Animator.CatchUp();
-                Place(size);
-                Frame.Render(size, delegate(Graphics g) { Ui.Grip(g, size, Ui.Dpi, look.Faint); });
-            }
-        }
-        if (m.Msg == WM_NCHITTEST && (int)m.Result == 1) {
-            long v = m.LParam.ToInt64();
-            m.Result = (IntPtr)HitTest(PointToClient(new Point((short)(v & 0xFFFF), (short)((v >> 16) & 0xFFFF))));
-        }
-        if (m.Msg == WM_EXITSIZEMOVE) { RememberSize(); Frame.Release(); Native.RedrawNow(this); }
-    }
-
-    // Windows가 정한 번호: 1 안쪽, 10 왼쪽, 11 오른쪽, 12 위, 15 아래, 13과 14와 16과 17 모서리
-    int HitTest(Point p) {
-        int e = Ui.Px(8), corner = Ui.Px(18), w = ClientSize.Width, h = ClientSize.Height;
-        if (p.X >= w - corner && p.Y >= h - corner) return 17;
-        bool l = p.X < e, r = p.X >= w - e, t = p.Y < e, b = p.Y >= h - e;
-        if (!(l || r || t || b)) return 1;
-        bool nl = p.X < corner, nr = p.X >= w - corner, nt = p.Y < corner;
-        if (nt && nl) return 13;
-        if (nt && nr) return 14;
-        if (nl && p.Y >= h - corner) return 16;
-        return l ? 10 : r ? 11 : t ? 12 : 15;
-    }
-
-    void RememberSize() {
-        var s = new Size((int)Math.Round(ClientSize.Width / Ui.Dpi), (int)Math.Round(ClientSize.Height / Ui.Dpi));
-        if (!Custom.IsEmpty || s != new Size(FW, 720)) Custom = s;
-    }
-
-    protected override void OnResize(EventArgs e) {
-        base.OnResize(e);
-        if (!ready || ClientSize.Width == 0) return;
-        if (placed != ClientSize) Place(ClientSize);
-        Native.RoundCorners(this, Ui.Px(20));
-        if (Frame.Usable) Frame.Present(); else Native.RedrawNow(this);
-    }
-
-    protected override void OnPaint(PaintEventArgs e) {
-        base.OnPaint(e);
-        Ui.Grip(e.Graphics, ClientSize, Ui.Dpi, look.Faint);
-    }
-
-    Size placed;      // 지금 배치가 맞춰진 창 크기
-    void Place(Size size) {
-        placed = size;
-        WindowFrame.Moving = Frame.Usable;
-        SuspendLayout();
-        try { Arrange(size); } finally { WindowFrame.Moving = false; ResumeLayout(false); }
-    }
+    protected override void Remember(Size s) { if (!Custom.IsEmpty || s != new Size(FW, 720)) Custom = s; }
 
     // 넓어지면 칸 수를 늘린다
-    void Arrange(Size size) {
+    protected override void Arrange(Size size) {
         int w = size.Width - Ui.Px(PX) * 2, x0 = Ui.Px(PX), gap = Ui.Px(GAP), y = Ui.Px(TOP);
         closeBtn.Left = size.Width - Ui.Px(PX + 30);
 
@@ -3633,25 +3648,34 @@ class EventEditorForm : PopupForm {
 }
 
 // ── 설정 창 ──────────────────────────────────────────────────
-class SettingsForm : PopupForm {
-    const int ROW_H = 39;
-    int bandY;                       // 설정과 앱 정보를 나누는 회색 띠 위치
+class SettingsForm : ResizableForm {
+    const int ROW_H = 39, HINT_H = 21, TOP = 64, INFO_H = 24, WIDE = 660;
+    const int IN = 12;                           // 목록 왼쪽 끝에서 내용까지 (선택 고리가 잘리지 않을 자리)
+    public static Size Custom = Size.Empty;      // 직접 정한 창 크기 (화면 배율 적용 전, Empty = 기본)
+
+    // 왼쪽에 이름, 오른쪽에 컨트롤이 있는 한 줄. Hint는 그 아래 작은 설명
+    class Row { public TextLabel Name, Hint, Value; public UiControl Ctl; public int W, H; }
+
+    readonly List<Row>       rows = new List<Row>();
+    readonly List<TextLabel> info = new List<TextLabel>();      // 이름과 값이 번갈아 나온다
+    readonly ScrollPane list = new ScrollPane();
+    readonly IconButton closeBtn;
+    readonly UiControl  band;                    // 설정과 앱 정보를 나누는 띠
+    readonly TextLabel  head, purpose;
+    readonly PushButton about, save;
+    readonly MethodInvoker apply;
+
+    class Band : UiControl { protected override void Draw(Graphics g) { Ui.Plate(g, new RectangleF(0, 0, Width, Height), Height / 2f, Look.Fill); } }
 
     public SettingsForm(DDayForm parent, int curOpacity, bool curTopMost, bool curSort, bool curToTray, ColorMode curMode, Look look, string exePath)
         : base("설정", 400, look) {
-        float w = FW - PX * 2, y = 70;
+        foreach (Control c in Controls) if (c is IconButton) closeBtn = (IconButton)c;
+        Put(list, 0, 0, 1, 1);
         bool light = look.Light;
 
-        AddText("테마 색", 14.5f, FontStyle.Regular, Tone.Main, PX, y, 90, ROW_H);
-        var color = Put(new SwatchRow(look.ThemeKey, Themes.BASIC), PX + w - 272, y, 272, 40);
-        y += ROW_H + 5;
-
+        var color = AddRow("테마 색", new SwatchRow(look.ThemeKey, Themes.BASIC), 272, 40, null);
         // 순서는 ColorMode와 같다 (다크, 라이트, 자동)
-        AddText("화면 모드", 14.5f, FontStyle.Regular, Tone.Main, PX, y, 90, ROW_H);
-        var mode = Put(new SegmentedControl(new string[] { "다크", "라이트", "자동" }, (int)curMode), PX + w - 210, y + 1, 210, 36);
-        y += ROW_H;
-        AddText("자동은 Windows의 밝게, 어둡게를 따라가요", 12, FontStyle.Regular, Tone.Sub, PX, y - 2, w, 20).Align = StringAlignment.Far;
-        y += 21;
+        var mode  = AddRow("화면 모드", new SegmentedControl(new string[] { "다크", "라이트", "자동" }, (int)curMode), 210, 36, "자동은 Windows의 밝게, 어둡게를 따라가요");
 
         // 고르는 즉시 이 창의 색으로 미리 보여준다 (Live preview)
         EventHandler preview = delegate {
@@ -3661,28 +3685,21 @@ class SettingsForm : PopupForm {
         color.Changed += preview;
         mode.Changed  += preview;
 
-        AddText("투명도", 14.5f, FontStyle.Regular, Tone.Main, PX, y, 90, ROW_H);
-        var pct = AddText(curOpacity + "%", 14, FontStyle.Bold, Tone.Main, PX + w - 48, y, 48, ROW_H);
-        pct.Align = StringAlignment.Far;
-        var opacity = Put(new Slider(40, 100, curOpacity), PX + w - 210, y + 8, 154, 24);
+        var opacity = AddRow("투명도", new Slider(40, 100, curOpacity), 154, 24, null);
+        var pct = rows[rows.Count - 1].Value = In(new TextLabel { Text=curOpacity + "%", Px=14, Style=FontStyle.Bold, Align=StringAlignment.Far });
         opacity.Changed += delegate { pct.Text = opacity.Value + "%"; };
-        y += ROW_H;
 
-        ToggleSwitch bar  = AddToggle("작업 표시줄에도 표시", parent.OnTaskbar, ref y);
-        ToggleSwitch auto = AddToggle("Windows 시작할 때 자동 실행", AutoStart.IsEnabled(), ref y);
-        AddText("× 버튼을 누르면", 14.5f, FontStyle.Regular, Tone.Main, PX, y, 130, ROW_H);
-        var close = Put(new SegmentedControl(new string[] { "완전 종료", "백그라운드 유지" }, curToTray ? 1 : 0), PX + w - 220, y + 1, 220, 36);
-        y += ROW_H;
-        var closeHint = AddText("", 12, FontStyle.Regular, Tone.Sub, PX, y - 2, w, 20);
-        closeHint.Align = StringAlignment.Far;
+        var bar   = AddRow("작업 표시줄에도 표시", new ToggleSwitch(parent.OnTaskbar), 50, 30, null);
+        var auto  = AddRow("Windows 시작할 때 자동 실행", new ToggleSwitch(AutoStart.IsEnabled()), 50, 30, null);
+        var close = AddRow("× 버튼을 누르면", new SegmentedControl(new string[] { "완전 종료", "백그라운드 유지" }, curToTray ? 1 : 0), 232, 36, "");
+        var hint  = rows[rows.Count - 1].Hint;
         EventHandler explain = delegate {
-            closeHint.Text = close.Selected == 1 ? "창만 숨기고, 트레이 아이콘을 누르면 다시 나와요" : "프로그램을 끝내요. 알림도 오지 않아요";
+            hint.Text = close.Selected == 1 ? "창만 숨기고, 트레이 아이콘을 누르면 다시 나와요" : "프로그램을 끝내요. 알림도 오지 않아요";
         };
         close.Changed += explain;
         explain(null, EventArgs.Empty);
-        y += 21;
-        ToggleSwitch top  = AddToggle("항상 위 표시", curTopMost, ref y);
-        ToggleSwitch sort = AddToggle("날짜순 정렬", curSort,    ref y);
+        var top  = AddRow("항상 위 표시", new ToggleSwitch(curTopMost), 50, 30, null);
+        var sort = AddRow("날짜순 정렬",  new ToggleSwitch(curSort),    50, 30, null);
         auto.Toggled += delegate {
             if (!auto.On) { AutoStart.Disable(); return; }
             if (AutoStart.Enable(exePath)) return;
@@ -3690,59 +3707,96 @@ class SettingsForm : PopupForm {
             AlertForm.Tell(this, this.look, "자동 시작을 켜지 못했어요", "경로: " + exePath);
         };
 
-        y += 12;
-        bandY = (int)y;
-        y += 10 + 16;
-
-        AddHead("앱 정보", ref y);
-        AddText(AppInfo.PURPOSE, 13, FontStyle.Regular, Tone.Main, PX, y, w, 24);
-        y += 26;
-        AddInfo("앱 이름",  AppInfo.NAME,         ref y);
-        AddInfo("버전",     AppInfo.VERSION,      ref y);
-        AddInfo("업데이트", AppInfo.RELEASE_DATE, ref y);
-        AddInfo("제작",     AppInfo.COPYRIGHT,    ref y);
-        AddInfo("개발",     AppInfo.BUILT_WITH,   ref y);
-        y += 12;
-        AddButton("앱 정보와 개발 기록", false, PX, y, w, delegate {
+        band    = In(new Band());
+        head    = Label("앱 정보", 13, FontStyle.Bold, Tone.Main);
+        purpose = Label(AppInfo.PURPOSE, 13, FontStyle.Regular, Tone.Main);
+        AddInfo("앱 이름",  AppInfo.NAME);
+        AddInfo("버전",     AppInfo.VERSION);
+        AddInfo("업데이트", AppInfo.RELEASE_DATE);
+        AddInfo("제작",     AppInfo.COPYRIGHT);
+        AddInfo("개발",     AppInfo.BUILT_WITH);
+        about = In(new PushButton { Text="앱 정보와 개발 기록" });
+        about.Click += delegate {
             using (var f = new AboutForm(this.look)) { Native.CenterOnScreenOf(f, this); f.ShowDialog(this); }
-        });
-        y += CTA_H + 8;
+        };
 
         apply = delegate {
             parent.OnTaskbar = bar.On;
             parent.ApplySettings(color.Key, opacity.Value, top.On, sort.On, close.Selected == 1, (ColorMode)mode.Selected);
             Close();
         };
-        AddButton("적용", true, PX, y, w, delegate { apply(); });
-        SetHeight(y + CTA_H + PX);
+        save = AddButton("적용", true, PX, 0, 1, delegate { apply(); });
+        StartSize(new Size(FW, 795), new Size(FW, 420), Custom);
     }
 
-    readonly MethodInvoker apply;
     protected override void Accept() { apply(); }
+    protected override void Remember(Size s) { if (!Custom.IsEmpty || s != new Size(FW, 795)) Custom = s; }
 
-    ToggleSwitch AddToggle(string label, bool on, ref float y) {
-        AddText(label, 14.5f, FontStyle.Regular, Tone.Main, PX, y, FW - PX * 2 - 60, ROW_H);
-        var t = Put(new ToggleSwitch(on), FW - PX - 50, y + 4, 50, 30);
-        y += ROW_H;
-        return t;
+    // ── 만들기. 자리는 Arrange가 정한다 ───────────────────
+    T In<T>(T c) where T : UiControl {
+        c.Look = look;
+        list.Inner.Controls.Add(c);
+        if (c is ActionControl) c.GotFocus += delegate { list.Reveal(c); };
+        return c;
     }
-    void AddHead(string s, ref float y) { AddText(s, 13, FontStyle.Bold, Tone.Main, PX, y, 200, 24); y += 27; }
-    void AddInfo(string key, string value, ref float y) {
-        AddText(key,   13, FontStyle.Regular, Tone.Sub,  PX,      y, 80, 24);
-        AddText(value, 13, FontStyle.Regular, Tone.Main, PX + 80, y, FW - PX * 2 - 80, 24);
-        y += 24;
+    TextLabel Label(string s, float px, FontStyle st, Tone tone) {
+        var l = In(new TextLabel { Text=s, Px=px, Style=st, Tone=tone });
+        l.MouseDown += DragMouseDown;
+        return l;
+    }
+    T AddRow<T>(string name, T ctl, int w, int h, string hint) where T : UiControl {
+        var r = new Row { Name=Label(name, 14.5f, FontStyle.Regular, Tone.Main), Ctl=In(ctl), W=w, H=h };
+        if (hint != null) { r.Hint = Label(hint, 12, FontStyle.Regular, Tone.Sub); r.Hint.Align = StringAlignment.Far; }
+        rows.Add(r);
+        return ctl;
+    }
+    void AddInfo(string key, string value) {
+        info.Add(Label(key,   13, FontStyle.Regular, Tone.Sub));
+        info.Add(Label(value, 13, FontStyle.Regular, Tone.Main));
+    }
+
+    // 높이가 모자라면 넘겨 보고(Scroll), 넓으면 앱 정보를 오른쪽 단으로 옮긴다 (Two-column layout)
+    protected override void Arrange(Size size) {
+        int m = Ui.Px(PX), all = size.Width - m * 2, foot = size.Height - m - Ui.Px(CTA_H);
+        closeBtn.Left = size.Width - Ui.Px(PX + 30);
+        save.SetBounds(m, foot, all, Ui.Px(CTA_H));
+        list.SetBounds(m - Ui.Px(IN), Ui.Px(TOP), all + Ui.Px(IN + 14), foot - Ui.Px(TOP + 8));
+
+        bool two = all >= Ui.Px(WIDE);
+        int  gap = Ui.Px(40), x = Ui.Px(IN), w = two ? (all - gap) / 2 : all, y = Ui.Px(6), h = Ui.Px(ROW_H);
+        foreach (Row r in rows) {
+            int valueW = r.Value == null ? 0 : Ui.Px(56);
+            int nameW  = (int)Math.Ceiling(Ui.Measure(r.Name.Text, r.Name.Px, r.Name.Style)) + Ui.Px(6);
+            int want   = r.Ctl is Slider ? Math.Min(Ui.Px(300), w - nameW - valueW - Ui.Px(60)) : Ui.Px(r.W);     // 막대는 창을 따라 길어진다
+            int cw = Math.Max(Ui.Px(40), Math.Min(want, w - nameW - valueW - Ui.Px(4))), ch = Ui.Px(r.H), rh = Math.Max(h, ch);
+            r.Name.SetBounds(x, y, nameW, r.Hint == null ? h : h - Ui.Px(2));
+            r.Ctl.SetBounds(x + w - valueW - cw, y + (rh - ch) / 2, cw, ch);
+            if (r.Value != null) r.Value.SetBounds(x + w - Ui.Px(48), y, Ui.Px(48), h);
+            y += rh + (r.Ctl is SwatchRow ? Ui.Px(4) : 0);
+            if (r.Hint != null) { r.Hint.SetBounds(x, y - Ui.Px(2), w, Ui.Px(20)); y += Ui.Px(HINT_H); }
+        }
+        int left = y;
+        band.Visible = !two;
+        if (two) { x += w + gap; y = Ui.Px(12); }
+        else     { band.SetBounds(x, y + Ui.Px(16), w, Ui.Px(2)); y += Ui.Px(38); }
+        head.SetBounds(x, y, w, Ui.Px(INFO_H));    y += Ui.Px(27);
+        purpose.SetBounds(x, y, w, Ui.Px(INFO_H)); y += Ui.Px(26);
+        for (int i = 0; i < info.Count; i += 2) {
+            info[i].SetBounds(x, y, Ui.Px(76), Ui.Px(INFO_H));
+            info[i + 1].SetBounds(x + Ui.Px(80), y, w - Ui.Px(80), Ui.Px(INFO_H));
+            y += Ui.Px(INFO_H);
+        }
+        y += Ui.Px(12);
+        about.SetBounds(x, y, w, Ui.Px(CTA_H));
+        list.SetContentHeight(Math.Max(left, y + Ui.Px(CTA_H)));
     }
 
     void Restyle(Look l) {
         look      = l;
         BackColor = l.Surface;
         foreach (Control c in Controls) { var u = c as UiControl; if (u != null) u.Look = l; }
+        foreach (Control c in list.Inner.Controls) ((UiControl)c).Look = l;
         Invalidate();
-    }
-
-    protected override void OnPaint(PaintEventArgs e) {
-        base.OnPaint(e);
-        using (var br = new SolidBrush(look.Fill)) e.Graphics.FillRectangle(br, 0, Ui.Px(bandY), Width, Ui.Px(10));
     }
 }
 
@@ -3954,7 +4008,7 @@ class SingleInstance : IDisposable {
 static class AppInfo {
     public const string NAME         = "D-Day Desk";
     public const string TAGLINE      = "PC 바탕화면용 디데이 앱";
-    public const string VERSION      = "v9.1";
+    public const string VERSION      = "v9.2";
     public const string RELEASE_DATE = "2026.12.25";
     public const string PURPOSE      = "PC 바탕화면에 중요한 디데이를 표시하는 앱";
     public const string AUTHOR       = "김민수 (GitHub binarycraft01)";
@@ -4314,6 +4368,12 @@ class DDayForm : Form {
                         if (p.Length == 2 && int.TryParse(p[0], out w) && int.TryParse(p[1], out h) && w > 0 && h > 0 && w < 10000 && h < 10000)
                             TemplateForm.Custom = new Size(w, h);
                     }
+                    if (l.StartsWith("settingssize=")) {   // 설정 창의 크기
+                        string[] p = l.Substring(13).Split('x');
+                        int w, h;
+                        if (p.Length == 2 && int.TryParse(p[0], out w) && int.TryParse(p[1], out h) && w > 0 && h > 0 && w < 10000 && h < 10000)
+                            SettingsForm.Custom = new Size(w, h);
+                    }
                     if (l.StartsWith("group="))  groupFilter = l.Substring(6).Trim();
                     if (l.StartsWith("groups=")) {
                         groups.Clear();
@@ -4353,6 +4413,7 @@ class DDayForm : Form {
                 "view="    + view.ToString().ToLower() + "\r\n" +
                 "size="    + (custom.IsEmpty ? "auto" : Math.Round(custom.Width / Ui.Dpi) + "x" + Math.Round(custom.Height / Ui.Dpi)) + "\r\n" +
                 "pickersize=" + (TemplateForm.Custom.IsEmpty ? "auto" : TemplateForm.Custom.Width + "x" + TemplateForm.Custom.Height) + "\r\n" +
+                "settingssize=" + (SettingsForm.Custom.IsEmpty ? "auto" : SettingsForm.Custom.Width + "x" + SettingsForm.Custom.Height) + "\r\n" +
                 "group="   + groupFilter + "\r\n" +
                 "groups="  + string.Join("|", groups.ToArray()) + "\r\n" +
                 "lastalarm=" + lastAlarm.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
@@ -4589,7 +4650,9 @@ class DDayForm : Form {
         string exePath = Application.ExecutablePath;
         using (var sf = new SettingsForm(this, opacityPct, topMostEnabled, sortByDate, closeToTray, colorMode, look, exePath)) {
             Native.CenterOnScreenOf(sf, this);
+            Size before = SettingsForm.Custom;
             sf.ShowDialog(this);
+            if (SettingsForm.Custom != before) SaveSettings();
         }
         ApplyTaskbar();
     }

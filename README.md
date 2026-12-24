@@ -92,6 +92,7 @@ PC 바탕화면에 중요한 디데이를 표시하는 앱.
 | `scale` | 70 ~ 200 (%, 글자와 카드 크기) |
 | `size` | auto 또는 너비x높이 (창 크기, 배율 100% 기준 픽셀) |
 | `view` | small / medium / large / list (보기 방식) |
+| `settingssize` | auto 또는 너비x높이 (설정 창 크기) |
 | `group`, `groups` | 지금 보는 그룹, 그룹 목록 (구분 기호 `\|`) |
 
 ## 업데이트 방법
